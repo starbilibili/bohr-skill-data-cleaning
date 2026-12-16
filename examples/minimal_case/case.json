@@ -1,0 +1,49 @@
+{
+  "case_id": "synthetic-fe",
+  "workorder": "Published aggregate table transcriptions. No imputation. Do not infer population statistics. Align batches, flag conflicts and retain outliers.",
+  "output_contract": {
+    "result_json": "result.json",
+    "schema": {
+      "response_schema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "case_id": "string",
+          "status": {
+            "enum": [
+              "complete",
+              "partial"
+            ]
+          },
+          "summary": {
+            "$ref": "#/$defs/summary"
+          },
+          "uncertainty": {
+            "type": "array"
+          },
+          "review": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "$defs": {
+          "summary": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "case_id",
+          "status",
+          "summary",
+          "uncertainty"
+        ]
+      }
+    }
+  }
+}

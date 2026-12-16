@@ -1,0 +1,77 @@
+{
+  "columns": {
+    "sid": {
+      "canonical_col": "sample_id",
+      "type": "id"
+    },
+    "bat": {
+      "canonical_col": "batch",
+      "type": "id"
+    },
+    "c_fe": {
+      "canonical_col": "iron",
+      "type": "number",
+      "source_unit": "mg/L",
+      "target_unit": "mg/L",
+      "precision_policy": "preserve_sigfigs",
+      "min": "0"
+    },
+    "ph_v": {
+      "canonical_col": "pH",
+      "type": "number",
+      "min": "0",
+      "max": "14"
+    },
+    "dt": {
+      "canonical_col": "date",
+      "type": "date",
+      "date_policy": "MDY"
+    },
+    "note": {
+      "canonical_col": "note",
+      "type": "text"
+    }
+  },
+  "composite_key_fields": [
+    "sample_id",
+    "batch",
+    "date"
+  ],
+  "LOD": "0.05 mg/L",
+  "missing": {
+    "true_zero": [
+      "0",
+      "0.0"
+    ],
+    "not_detected": [
+      "ND",
+      "N.D.",
+      "not detected",
+      "未检出",
+      "未检测"
+    ],
+    "below_lod_or_loq": [
+      "<LOD",
+      "<LOQ",
+      "BDL",
+      "BLQ",
+      "低于检出限"
+    ],
+    "entry_missing": [
+      "-999",
+      "-9999",
+      "99999",
+      "NA",
+      "N/A",
+      "null",
+      "",
+      " ",
+      "--",
+      "—",
+      "NR"
+    ],
+    "invalid_or_unparseable": [
+      "�"
+    ]
+  }
+}

@@ -1,0 +1,142 @@
+{
+  "missing": {
+    "true_zero": [
+      "0",
+      "0.0"
+    ],
+    "not_detected": [
+      "ND",
+      "N.D.",
+      "not detected",
+      "未检出",
+      "未检测"
+    ],
+    "below_lod_or_loq": [
+      "<LOD",
+      "<LOQ",
+      "BDL",
+      "BLQ",
+      "低于检出限"
+    ],
+    "entry_missing": [
+      "-999",
+      "-9999",
+      "99999",
+      "NA",
+      "N/A",
+      "null",
+      "",
+      " ",
+      "--",
+      "—",
+      "NR"
+    ],
+    "invalid_or_unparseable": [
+      "�"
+    ]
+  },
+  "units": {
+    "mass_concentration": {
+      "g/l": "1000",
+      "mg/l": "1",
+      "ug/ml": "1",
+      "μg/mL": "1",
+      "µg/mL": "1",
+      "ug/l": "0.001",
+      "ng/ml": "0.001",
+      "ng/l": "0.000001",
+      "mg/ml": "1000",
+      "ppb": "0.001",
+      "ppm": "1"
+    },
+    "molar_concentration": {
+      "mol/l": "1",
+      "mmol/l": "0.001",
+      "umol/l": "0.000001",
+      "nmol/l": "0.000000001"
+    },
+    "temperature": {
+      "degc": "1",
+      "k": "1",
+      "degf": "5/9"
+    },
+    "mass": {
+      "kg": "1000",
+      "g": "1",
+      "mg": "0.001",
+      "ug": "0.000001",
+      "ng": "1e-9"
+    },
+    "length": {
+      "m": "1",
+      "cm": "0.01",
+      "mm": "0.001",
+      "um": "1e-6",
+      "nm": "1e-9",
+      "km": "1000"
+    },
+    "time": {
+      "s": "1",
+      "min": "60",
+      "h": "3600",
+      "d": "86400",
+      "ms": "0.001"
+    },
+    "dimensionless": {
+      "1": "1",
+      "%": "0.01"
+    },
+    "volume": {
+      "l": "1",
+      "ml": ".001",
+      "ul": ".000001"
+    },
+    "pressure": {
+      "pa": "1",
+      "kpa": "1000",
+      "mpa": "1000000",
+      "bar": "100000",
+      "atm": "101325"
+    },
+    "energy": {
+      "j": "1",
+      "kj": "1000",
+      "cal": "4.184"
+    }
+  },
+  "aliases": {
+    "℃": "degc",
+    "°c": "degc",
+    "°f": "degf",
+    "c": "degc",
+    "f": "degf",
+    "°k": "k",
+    "percent": "%"
+  },
+  "offset_before_scale": {
+    "k": "-273.15",
+    "degf": "-32"
+  },
+  "precision_policy": [
+    "preserve_sigfigs",
+    "exact_decimal",
+    "fixed_decimals"
+  ],
+  "date_policy": [
+    "ISO-8601",
+    "Excel-1900",
+    "DMY",
+    "MDY",
+    "YMD",
+    "UTC"
+  ],
+  "dedup": {
+    "normalize": "NFKC strip casefold punctuation",
+    "keep_strategy": [
+      "first",
+      "last",
+      "most_complete"
+    ],
+    "conflict": "retain_and_flag"
+  }
+}

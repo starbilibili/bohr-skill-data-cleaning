@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "unresolved_exceptions": {
+      "type": "array"
+    },
+    "duplicate_conflict_resolutions": {
+      "type": "array"
+    },
+    "uncertainty": {
+      "type": "array"
+    },
+    "claims": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "category",
+          "id",
+          "text"
+        ],
+        "properties": {
+          "category": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "contract_values": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "unresolved_exceptions",
+    "duplicate_conflict_resolutions",
+    "uncertainty",
+    "claims"
+  ]
+}

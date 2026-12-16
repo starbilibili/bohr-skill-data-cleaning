@@ -1,0 +1,1 @@
+Synthetic published_aggregate_table. No population inference or imputation. Injected whitespace, mixed units, encoding markers and ragged rows.

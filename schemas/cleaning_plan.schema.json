@@ -1,0 +1,126 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "properties": {
+    "table_granularity": {
+      "type": "string"
+    },
+    "prohibit_imputation": {
+      "type": "boolean"
+    },
+    "prohibit_population_inference": {
+      "type": "boolean"
+    },
+    "column_mappings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "canonical_col",
+          "raw_col",
+          "type"
+        ],
+        "properties": {
+          "canonical_col": {
+            "type": "string"
+          },
+          "raw_col": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "missing_rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "obs_flag",
+          "state"
+        ],
+        "properties": {
+          "obs_flag": {
+            "type": "string"
+          },
+          "state": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "unit_rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "column",
+          "factor",
+          "source_unit",
+          "target_unit"
+        ],
+        "properties": {
+          "column": {
+            "type": "string"
+          },
+          "factor": {
+            "type": "string"
+          },
+          "source_unit": {
+            "type": "string"
+          },
+          "target_unit": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "qc_rules": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "action",
+          "column",
+          "kind"
+        ],
+        "properties": {
+          "action": {
+            "type": "string"
+          },
+          "column": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "dedup_policy": {
+      "type": "object",
+      "required": [
+        "composite_key_fields"
+      ],
+      "properties": {
+        "composite_key_fields": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "required": [
+    "table_granularity",
+    "prohibit_imputation",
+    "column_mappings",
+    "missing_rules",
+    "unit_rules",
+    "qc_rules",
+    "dedup_policy"
+  ]
+}

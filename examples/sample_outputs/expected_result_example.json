@@ -1,0 +1,12 @@
+{
+  "_example_notice": "ILLUSTRATIVE_SYNTHETIC_EXAMPLE_ONLY",
+  "case_id": "synthetic-fe",
+  "status": "complete",
+  "summary": {
+    "raw_data_rows": 17,
+    "cleaned_rows": 15,
+    "dropped_exact_or_variant_duplicates": 2,
+    "n_conflict_rows": 2
+  },
+  "uncertainty": ["仅作字段节选。两条同键异值待发布方核对。"]
+}

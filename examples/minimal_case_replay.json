@@ -1,0 +1,224 @@
+{
+  "cleaning_plan": {
+    "table_granularity": "published_aggregate_table",
+    "prohibit_imputation": true,
+    "prohibit_population_inference": true,
+    "column_mappings": [
+      {
+        "raw_col": "sid",
+        "canonical_col": "sample_id",
+        "type": "id",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Map sid to sample_id, bat to batch, dt to date (MDY), ph_v to pH, c_fe to iron and retain note."
+      },
+      {
+        "raw_col": "bat",
+        "canonical_col": "batch",
+        "type": "id",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Map sid to sample_id, bat to batch, dt to date (MDY), ph_v to pH, c_fe to iron and retain note."
+      },
+      {
+        "raw_col": "c_fe",
+        "canonical_col": "iron",
+        "type": "number",
+        "source_unit": "mg/L",
+        "target_unit": "mg/L",
+        "precision_policy": "preserve_sigfigs",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Map sid to sample_id, bat to batch, dt to date (MDY), ph_v to pH, c_fe to iron and retain note."
+      },
+      {
+        "raw_col": "ph_v",
+        "canonical_col": "pH",
+        "type": "number",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Map sid to sample_id, bat to batch, dt to date (MDY), ph_v to pH, c_fe to iron and retain note."
+      },
+      {
+        "raw_col": "dt",
+        "canonical_col": "date",
+        "type": "date",
+        "date_policy": "MDY",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Map sid to sample_id, bat to batch, dt to date (MDY), ph_v to pH, c_fe to iron and retain note."
+      },
+      {
+        "raw_col": "note",
+        "canonical_col": "note",
+        "type": "text",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Map sid to sample_id, bat to batch, dt to date (MDY), ph_v to pH, c_fe to iron and retain note."
+      }
+    ],
+    "missing_rules": [
+      {
+        "state": "true_zero",
+        "obs_flag": "MEASURED_ZERO",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Isolate ND, below LOD, entry missing and invalid values. Preserve true zero."
+      },
+      {
+        "state": "not_detected",
+        "obs_flag": "NOT_DETECTED",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Isolate ND, below LOD, entry missing and invalid values. Preserve true zero."
+      },
+      {
+        "state": "below_lod_or_loq",
+        "obs_flag": "BELOW_LOD",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Isolate ND, below LOD, entry missing and invalid values. Preserve true zero."
+      },
+      {
+        "state": "entry_missing",
+        "obs_flag": "MISSING_SENTINEL",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Isolate ND, below LOD, entry missing and invalid values. Preserve true zero."
+      },
+      {
+        "state": "invalid_or_unparseable",
+        "obs_flag": "INVALID_RAW_VALUE",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Isolate ND, below LOD, entry missing and invalid values. Preserve true zero."
+      }
+    ],
+    "unit_rules": [
+      {
+        "column": "iron",
+        "source_unit": "ug/mL",
+        "target_unit": "mg/L",
+        "factor": "1",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Use mg/L for iron, preserve significant digits. ug/mL equals mg/L, ug/L and ppb scale by 0.001 in dilute water."
+      },
+      {
+        "column": "iron",
+        "source_unit": "ug/L",
+        "target_unit": "mg/L",
+        "factor": "0.001",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Use mg/L for iron, preserve significant digits. ug/mL equals mg/L, ug/L and ppb scale by 0.001 in dilute water."
+      },
+      {
+        "column": "iron",
+        "source_unit": "ppb",
+        "target_unit": "mg/L",
+        "factor": "0.001",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Use mg/L for iron, preserve significant digits. ug/mL equals mg/L, ug/L and ppb scale by 0.001 in dilute water."
+      }
+    ],
+    "qc_rules": [
+      {
+        "kind": "physical_qc_bound",
+        "action": "flag_only",
+        "column": "iron",
+        "min": "0",
+        "max": null,
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Iron >= 0 and pH between 0 and 14. Flag only. Never impute."
+      },
+      {
+        "kind": "physical_qc_bound",
+        "action": "flag_only",
+        "column": "pH",
+        "min": "0",
+        "max": "14",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Iron >= 0 and pH between 0 and 14. Flag only. Never impute."
+      }
+    ],
+    "dedup_policy": {
+      "composite_key_fields": [
+        "sample_id",
+        "batch",
+        "date"
+      ],
+      "union_aligned_tables": true,
+      "keep_strategy": "first",
+      "rule_source": "workorder",
+      "anchor": "[A04:raw:p1:para1:l1-l8]",
+      "quote": "Group by sample_id, batch and date. Compare all aligned fields. Keep first variant and retain conflicts."
+    }
+  },
+  "reconciliation_payload": {
+    "unresolved_exceptions": [
+      "$audit"
+    ],
+    "duplicate_conflict_resolutions": [
+      "同键异值全部保留"
+    ],
+    "uncertainty": [
+      "已发表汇总表，禁止插补、总体推断。冲突需原发布方核对。"
+    ],
+    "claims": [
+      {
+        "id": "C01",
+        "category": "inventory_snapshot",
+        "text": "快照覆盖输入，按工单映射列名。",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Map sid to sample_id, bat to batch, dt to date (MDY), ph_v to pH, c_fe to iron and retain note."
+      },
+      {
+        "id": "C02",
+        "category": "missingness_isolation",
+        "text": "缺失、检出限和真零分开。",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Isolate ND, below LOD, entry missing and invalid values. Preserve true zero."
+      },
+      {
+        "id": "C03",
+        "category": "unit_and_precision",
+        "text": "铁浓度统一到 mg/L。",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Use mg/L for iron, preserve significant digits. ug/mL equals mg/L, ug/L and ppb scale by 0.001 in dilute water."
+      },
+      {
+        "id": "C04",
+        "category": "dedup_and_conflicts",
+        "text": "同键不同值保留待核。",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Group by sample_id, batch and date. Compare all aligned fields. Keep first variant and retain conflicts."
+      },
+      {
+        "id": "C05",
+        "category": "outlier_and_exceptions",
+        "text": "物理越界仅标记。",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Iron >= 0 and pH between 0 and 14. Flag only. Never impute."
+      },
+      {
+        "id": "C06",
+        "category": "reconciliation_and_rollback",
+        "text": "按工单复核，回滚见实测表。",
+        "rule_source": "workorder",
+        "anchor": "[A04:raw:p1:para1:l1-l8]",
+        "quote": "Iron >= 0 and pH between 0 and 14. Flag only. Never impute."
+      }
+    ],
+    "contract_values": {}
+  },
+  "draft": "汇总表逐格核对。异常项请核对原发布记录。"
+}

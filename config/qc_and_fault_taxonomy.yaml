@@ -1,0 +1,73 @@
+{
+  "faults": [
+    "legacy_encoding_gb18030_cp1252",
+    "utf8_bom",
+    "utf16_bom",
+    "crlf_mixed",
+    "preamble_banner",
+    "delimiter_drift",
+    "ragged_rows",
+    "inline_unit_mix",
+    "date_format_mix",
+    "abbreviated_headers",
+    "precision_scientific_notation",
+    "cross_table_near_duplicates"
+  ],
+  "qc": {
+    "pH": [
+      0,
+      14
+    ],
+    "percentage": [
+      0,
+      100
+    ],
+    "non_negative_concentration": [
+      0,
+      null
+    ],
+    "non_negative_sd": [
+      0,
+      null
+    ],
+    "non_negative_count": [
+      0,
+      null
+    ]
+  },
+  "actions": [
+    "flag_only",
+    "quarantine_with_audit"
+  ],
+  "blocking": [
+    "permission_denied",
+    "empty_table",
+    "nul_bytes",
+    "undecodable_bytes",
+    "corrupt_or_encrypted",
+    "unextractable_scan_layer",
+    "unknown_unit",
+    "read_failed"
+  ],
+  "advisory": [
+    "decoded_as",
+    "partial_glyph_loss",
+    "noise",
+    "text_spec",
+    "same_name",
+    "ragged_rows"
+  ],
+  "skip": [
+    "rubric",
+    "criteria",
+    "weights",
+    "output_contract",
+    "examples",
+    "schema",
+    "gold",
+    "scoring",
+    "evaluation",
+    "expected_output",
+    "answer_key"
+  ]
+}
