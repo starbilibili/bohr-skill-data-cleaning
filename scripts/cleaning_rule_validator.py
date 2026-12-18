@@ -48,18 +48,40 @@ def check_precision(r):
         require(type(r.get("decimals")) == int and 0 <= r["decimals"] <= 28, "decimals")
 
 
-def check_plan(w, p, inv):
-    require(
-        not validate_against_contract(p, load(ROOT / "schemas/cleaning_plan.schema.json"), []),
-        "invalid cleaning plan shape",
+def collect_plan_issues(w, p, inv):
+    issues = []
+    notes = []
+
+    def need(cond, msg):
+        if not cond:
+            issues.append(msg)
+        return cond
+
+    def attempt(fn):
+        try:
+            fn()
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError, OSError, InvalidOperation) as e:
+            issues.append(str(e) or type(e).__name__)
+
+    attempt(
+        lambda: require(
+            not validate_against_contract(p, load(ROOT / "schemas/cleaning_plan.schema.json"), []),
+            "invalid cleaning plan shape",
+        )
     )
-    require(obj(p) and p.get("table_granularity") == inv["table_granularity"], "wrong granularity")
-    require(
-        isinstance(p.get("prohibit_imputation"), bool)
-        and (p["prohibit_imputation"] or not inv["prohibit_imputation"]),
-        "anti_imputation_guard",
+    attempt(
+        lambda: require(
+            obj(p) and p.get("table_granularity") == inv["table_granularity"], "wrong granularity"
+        )
     )
-    require(p.get("prohibit_population_inference") is not False, "population inference prohibited")
+    attempt(
+        lambda: require(
+            isinstance(p.get("prohibit_imputation"), bool)
+            and (p["prohibit_imputation"] or not inv["prohibit_imputation"]),
+            "anti_imputation_guard",
+        )
+    )
+    attempt(lambda: require(p.get("prohibit_population_inference") is not False, "population inference prohibited"))
 
     def guard(x):
         if isinstance(x, list):
@@ -67,7 +89,7 @@ def check_plan(w, p, inv):
                 guard(r)
         if isinstance(x, dict):
             if "rule_source" in x:
-                grounded(w, x)
+                attempt(lambda: grounded(w, x))
             if set(x) & {
                 "imputation_strategy",
                 "impute_method",
@@ -77,14 +99,14 @@ def check_plan(w, p, inv):
                 "overwrite",
                 "winsorize",
             }:
-                raise ValueError("unapproved alteration")
+                issues.append("unapproved alteration")
             if "missing_policy" in x:
-                require(isinstance(x["missing_policy"], dict), "missing policy must be a mapping")
-                for token, dest in x["missing_policy"].items():
-                    require(
-                        dest in (None, "", "leave_blank", "preserve", missing(token)),
-                        "missing policy override",
-                    )
+                if need(isinstance(x["missing_policy"], dict), "missing policy must be a mapping"):
+                    for token, dest in x["missing_policy"].items():
+                        need(
+                            dest in (None, "", "leave_blank", "preserve", missing(token)),
+                            "missing policy override",
+                        )
             for k, v in x.items():
                 if k in (
                     "missing_action",
@@ -96,14 +118,14 @@ def check_plan(w, p, inv):
                     "replace_with",
                     "impute_value",
                 ):
-                    require(
+                    need(
                         v is None
                         or v is False
                         or v in ("flag_only", "leave_blank", "preserve", "none"),
                         "anti_imputation_guard",
                     )
                 if k in ("action", "outlier_policy", "outlier_action") and not isinstance(v, dict):
-                    require(
+                    need(
                         v in QC["actions"] + ["preserve", "leave_blank", "isolate", "retain_and_flag"],
                         "mark first: unsupported action",
                     )
@@ -119,202 +141,240 @@ def check_plan(w, p, inv):
                     "replace",
                     "to",
                 ) or missing(k) in ("NOT_DETECTED", "BELOW_LOD", "MISSING_SENTINEL"):
-                    require(parse_num(v) is None, "semantic_missing_guard")
+                    need(parse_num(v) is None, "semantic_missing_guard")
                 guard(v)
 
-    guard(p)
+    attempt(lambda: guard(p))
     for key in ("column_mappings", "missing_rules", "unit_rules", "qc_rules"):
-        require(isinstance(p.get(key), list), "expected list " + key)
+        if not need(isinstance(p.get(key), list), "expected list " + key):
+            continue
         for r in p[key]:
-            require(obj(r), "malformed rule " + key)
-            grounded(w, r)
+            if need(obj(r), "malformed rule " + key):
+                attempt(lambda r=r: grounded(w, r))
     d = obj(p.get("dedup_policy"))
     keys = d.get("composite_key_fields")
-    require(isinstance(keys, list) and len(set(keys)) == len(keys), "composite key")
+    if not isinstance(keys, list) or len(set(keys)) != len(keys):
+        issues.append("composite key")
+        keys = keys if isinstance(keys, list) else []
     if keys:
-        require(
+        need(
             ("union_aligned_tables" not in d or isinstance(d["union_aligned_tables"], bool)),
             "union flag must be boolean",
         )
-        grounded(w, d)
-        require(len(keys) >= 2, "unsafe single key")
-    require((d.get("keep_strategy") or "first") in RULES["dedup"]["keep_strategy"], "keep strategy")
-    require(
+        attempt(lambda: grounded(w, d))
+        need(len(keys) >= 2, "unsafe single key")
+    need((d.get("keep_strategy") or "first") in RULES["dedup"]["keep_strategy"], "keep strategy")
+    need(
         (d.get("conflict_action") or "retain_and_flag") == "retain_and_flag", "unsafe conflict handling"
     )
     cols = set()
     num = set()
     units = {}
     types = {}
-    notes = []
     variants = {}
     for t in inv["tables"]:
-        mapping = mappings(p, t)
-        require(set(mapping) == set(t["columns"]), "unmapped column " + t["table_id"])
+        try:
+            mapping = mappings(p, t)
+        except (ValueError, KeyError, TypeError) as e:
+            issues.append(str(e))
+            continue
+        need(set(mapping) == set(t["columns"]), "unmapped column " + t["table_id"])
         names = set()
         for raw, r in mapping.items():
-            k = string(r.get("canonical_col"))
-            kind = r.get("type") or "text"
-            require(
-                k and k not in names and not k.startswith("_") and not k.endswith(("__flag", "__unit")),
-                "column collision",
-            )
-            require(
-                kind in ("number", "date", "text", "id", "integer")
-                and types.setdefault(k, kind) == kind,
-                "inconsistent column type",
-            )
-            names.add(k)
-            cols.add(k)
-            if kind in ("number", "integer"):
-                num.add(k)
-                target = r.get("target_unit") or r.get("source_unit") or ""
-                require(units.setdefault(k, unit(target)) == unit(target), "inconsistent target")
-                if target:
-                    factors(r.get("source_unit") or target, target)
-                    if unit(r.get("source_unit") or target) in ("ppm", "ppb"):
-                        notes.append("ppb/ppm assumes dilute water at 1 kg/L")
-                if r.get("unit_column"):
-                    require(
-                        r["unit_column"] in mapping and (target or r.get("by_metric")),
-                        "unit column needs target",
-                    )
-                if r.get("by_metric"):
-                    require(obj(r["by_metric"]) and r.get("metric_column") in mapping, "metric column")
-                    label = mapping[r["metric_column"]]["canonical_col"]
-                    require(not keys or label in keys, "metric missing from key")
-                    for metric, v in r["by_metric"].items():
-                        require(
-                            obj(v)
-                            and set(v)
-                            <= {"source_unit", "target_unit", "precision_policy", "decimals"},
-                            "bad metric override",
-                        )
-                        check_precision(v)
-                        check_precision({**r, **v})
-                        dst = v.get("target_unit") or target
-                        require(
-                            variants.setdefault((k, metric), unit(dst)) == unit(dst),
-                            "metric target mismatch",
-                        )
-                        if dst:
-                            factors(v.get("source_unit") or dst, dst)
+
+            def rule_check(raw=raw, r=r, names=names):
+                k = string(r.get("canonical_col"))
+                kind = r.get("type") or "text"
                 require(
-                    not (r.get("decimal_comma") and r.get("thousands_comma")), "ambiguous comma policy"
+                    k and k not in names and not k.startswith("_") and not k.endswith(("__flag", "__unit")),
+                    "column collision",
                 )
-                check_precision(r)
-            if r.get("date_policy"):
-                require(r["date_policy"] in RULES["date_policy"], "unknown date policy")
+                require(
+                    kind in ("number", "date", "text", "id", "integer")
+                    and types.setdefault(k, kind) == kind,
+                    "inconsistent column type",
+                )
+                names.add(k)
+                cols.add(k)
+                if kind in ("number", "integer"):
+                    num.add(k)
+                    target = r.get("target_unit") or r.get("source_unit") or ""
+                    require(units.setdefault(k, unit(target)) == unit(target), "inconsistent target")
+                    if target:
+                        factors(r.get("source_unit") or target, target)
+                        if unit(r.get("source_unit") or target) in ("ppm", "ppb"):
+                            notes.append("ppb/ppm assumes dilute water at 1 kg/L")
+                    if r.get("unit_column"):
+                        require(
+                            r["unit_column"] in mapping and (target or r.get("by_metric")),
+                            "unit column needs target",
+                        )
+                    if r.get("by_metric"):
+                        require(obj(r["by_metric"]) and r.get("metric_column") in mapping, "metric column")
+                        label = mapping[r["metric_column"]]["canonical_col"]
+                        require(not keys or label in keys, "metric missing from key")
+                        for metric, v in r["by_metric"].items():
+                            require(
+                                obj(v)
+                                and set(v)
+                                <= {"source_unit", "target_unit", "precision_policy", "decimals"},
+                                "bad metric override",
+                            )
+                            check_precision(v)
+                            check_precision({**r, **v})
+                            dst = v.get("target_unit") or target
+                            require(
+                                variants.setdefault((k, metric), unit(dst)) == unit(dst),
+                                "metric target mismatch",
+                            )
+                            if dst:
+                                factors(v.get("source_unit") or dst, dst)
+                    require(
+                        not (r.get("decimal_comma") and r.get("thousands_comma")), "ambiguous comma policy"
+                    )
+                    check_precision(r)
+                if r.get("date_policy"):
+                    require(r["date_policy"] in RULES["date_policy"], "unknown date policy")
+
+            attempt(rule_check)
         if keys and names.issuperset(keys):
             for k in names:
                 if re.fullmatch(r"batch(_id)?|bat|lot|批次|timepoint", k, re.I):
-                    require(k in keys, "batch missing from key")
-    require(set(keys) <= cols, "unknown key")
+                    need(k in keys, "batch missing from key")
+    need(set(keys) <= cols, "unknown key")
     if keys:
-        require(
-            any(
-                set(keys) <= {r["canonical_col"] for r in mappings(p, t).values()}
-                for t in inv["tables"]
-            ),
-            "key not present together",
-        )
-    for r in p["column_mappings"]:
-        require(
-            any(
-                r.get("table_id") in (None, "*", t["table_id"]) and r["raw_col"] in t["columns"]
-                for t in inv["tables"]
-            ),
-            "unknown raw column",
-        )
-    for r in p["missing_rules"]:
-        state = r.get("state")
-        require(state in FLAGS and r.get("obs_flag") == FLAGS[state], "semantic_missing_guard")
-        require(not r.get("column") or r["column"] in cols, "unknown missing column")
-        for token in arr(r.get("tokens")):
-            known = missing(token)
-            require(
-                (not known or FLAGS[state] == known)
-                and (state != "true_zero" or parse_num(token) == 0),
-                "sentinel collision",
+        attempt(
+            lambda: require(
+                any(
+                    set(keys) <= {r["canonical_col"] for r in mappings(p, t).values()}
+                    for t in inv["tables"]
+                ),
+                "key not present together",
             )
-    require(set(FLAGS) == {r["state"] for r in p["missing_rules"]}, "five missing states required")
-    for r in p["unit_rules"]:
-        a, b = r["source_unit"], r["target_unit"]
-        f, g = factors(a, b)
-        require(
-            parse_num(r.get("factor")) == f and parse_num(r["offset"] if "offset" in r else 0) == g,
-            "wrong unit factor/offset",
         )
-        require(
-            r.get("column") in num
-            and variants.get((r["column"], r.get("metric")), units[r["column"]]) == unit(b),
-            "unit target mismatch",
+    for r in arr(p.get("column_mappings")):
+        attempt(
+            lambda r=r: require(
+                any(
+                    r.get("table_id") in (None, "*", t["table_id"]) and r["raw_col"] in t["columns"]
+                    for t in inv["tables"]
+                ),
+                "unknown raw column",
+            )
         )
-        if {unit(a), unit(b)} & {"ppb", "ppm"}:
-            notes.append("ppb/ppm assumes dilute water at 1 kg/L")
-    for r in p["qc_rules"]:
-        require(r.get("column") in num and r.get("action") in QC["actions"], "mark first")
-        if any(k == r["column"] for k, _ in variants):
-            require((r["column"], r.get("metric")) in variants, "QC needs metric")
-        if r.get("kind") == "statistical_outlier":
+    for r in arr(p.get("missing_rules")):
+        def missing_check(r=r):
+            state = r.get("state")
+            require(state in FLAGS and r.get("obs_flag") == FLAGS[state], "semantic_missing_guard")
+            require(not r.get("column") or r["column"] in cols, "unknown missing column")
+            for token in arr(r.get("tokens")):
+                known = missing(token)
+                require(
+                    (not known or FLAGS[state] == known)
+                    and (state != "true_zero" or parse_num(token) == 0),
+                    "sentinel collision",
+                )
+
+        attempt(missing_check)
+    need(
+        set(FLAGS) == {obj(r).get("state") for r in arr(p.get("missing_rules"))},
+        "five missing states required",
+    )
+    for r in arr(p.get("unit_rules")):
+        def unit_check(r=r):
+            a, b = r["source_unit"], r["target_unit"]
+            f, g = factors(a, b)
             require(
-                r.get("rule_source") == "workorder"
-                and r.get("method") in ("IQR", "MAD")
-                and r["method"] in r["quote"],
-                "unauthorized distribution diagnostic",
+                parse_num(r.get("factor")) == f and parse_num(r["offset"] if "offset" in r else 0) == g,
+                "wrong unit factor/offset",
             )
-        else:
-            require(r.get("kind") == "physical_qc_bound", "QC kind")
-            bounds = [r.get(k) for k in ("min", "max") if r.get(k) != None]
             require(
-                bounds
-                and all(parse_num(x) != None for x in bounds)
-                and parse_num(bounds[0]) <= parse_num(bounds[-1]),
-                "bad QC bound",
+                r.get("column") in num
+                and variants.get((r["column"], r.get("metric")), units[r["column"]]) == unit(b),
+                "unit target mismatch",
             )
-    for r in p["column_mappings"]:
+            if {unit(a), unit(b)} & {"ppb", "ppm"}:
+                notes.append("ppb/ppm assumes dilute water at 1 kg/L")
+
+        attempt(unit_check)
+    for r in arr(p.get("qc_rules")):
+        def qc_check(r=r):
+            require(r.get("column") in num and r.get("action") in QC["actions"], "mark first")
+            if any(k == r["column"] for k, _ in variants):
+                require((r["column"], r.get("metric")) in variants, "QC needs metric")
+            if r.get("kind") == "statistical_outlier":
+                require(
+                    r.get("rule_source") == "workorder"
+                    and r.get("method") in ("IQR", "MAD")
+                    and r["method"] in r["quote"],
+                    "unauthorized distribution diagnostic",
+                )
+            else:
+                require(r.get("kind") == "physical_qc_bound", "QC kind")
+                bounds = [r.get(k) for k in ("min", "max") if r.get(k) != None]
+                require(
+                    bounds
+                    and all(parse_num(x) != None for x in bounds)
+                    and parse_num(bounds[0]) <= parse_num(bounds[-1]),
+                    "bad QC bound",
+                )
+
+        attempt(qc_check)
+    for r in arr(p.get("column_mappings")):
         if (
             r.get("source_unit")
             and r.get("target_unit")
             and unit(r["source_unit"]) != unit(r["target_unit"])
         ):
-            require(
-                any(
-                    u["column"] == r["canonical_col"]
-                    and unit(u["source_unit"]) == unit(r["source_unit"])
-                    for u in p["unit_rules"]
-                ),
-                "missing conversion rule",
+            attempt(
+                lambda r=r: require(
+                    any(
+                        u["column"] == r["canonical_col"]
+                        and unit(u["source_unit"]) == unit(r["source_unit"])
+                        for u in arr(p.get("unit_rules"))
+                    ),
+                    "missing conversion rule",
+                )
             )
     for x in inv["assets"]:
         if x["role"] == "data_dictionary" and x["relpath"].endswith(".json"):
-            doc = obj(load(w / x["snapshot"]))
-            for raw, desc in obj(doc.get("columns")).items():
-                for c in p["column_mappings"]:
-                    if c["raw_col"] != raw:
-                        continue
-                    for k in (
-                        "canonical_col",
-                        "type",
-                        "date_policy",
-                        "target_unit",
-                        "precision_policy",
-                    ):
-                        if k in obj(desc):
-                            require(c.get(k) == desc[k], "dictionary conflict " + raw + " " + k)
-                    for k in ("min", "max"):
-                        if k in obj(desc):
-                            require(
-                                any(
-                                    q["column"] == c["canonical_col"]
-                                    and parse_num(q.get(k)) == parse_num(desc[k])
-                                    for q in p["qc_rules"]
-                                ),
-                                "QC dictionary conflict",
-                            )
-            if doc.get("composite_key_fields"):
-                require(doc["composite_key_fields"] == keys, "dictionary key conflict")
-    return unique(notes)
+            def dict_check(x=x):
+                doc = obj(load(w / x["snapshot"]))
+                for raw, desc in obj(doc.get("columns")).items():
+                    for c in arr(p.get("column_mappings")):
+                        if c["raw_col"] != raw:
+                            continue
+                        for k in (
+                            "canonical_col",
+                            "type",
+                            "date_policy",
+                            "target_unit",
+                            "precision_policy",
+                        ):
+                            if k in obj(desc):
+                                require(c.get(k) == desc[k], "dictionary conflict " + raw + " " + k)
+                        for k in ("min", "max"):
+                            if k in obj(desc):
+                                require(
+                                    any(
+                                        q["column"] == c["canonical_col"]
+                                        and parse_num(q.get(k)) == parse_num(desc[k])
+                                        for q in arr(p.get("qc_rules"))
+                                    ),
+                                    "QC dictionary conflict",
+                                )
+                if doc.get("composite_key_fields"):
+                    require(doc["composite_key_fields"] == keys, "dictionary key conflict")
+
+            attempt(dict_check)
+    return unique(issues), unique(notes)
+
+
+def check_plan(w, p, inv):
+    issues, notes = collect_plan_issues(w, p, inv)
+    if issues:
+        raise ValueError(" | ".join(issues))
+    return notes
 
 
 def lock(w, p, source):
@@ -343,6 +403,12 @@ def locked(w):
 def validate(a, w):
     source = (a.plan or w / "cleaning_plan.json").resolve()
     p = load(source)
+    issues, notes = collect_plan_issues(w, p, load(w / "data_inventory.json"))
+    record = dict(plan_path=str(source), blocking_issues=issues, advisory_issues=notes)
+    write(w / "validation.json", record)
+    if issues:
+        write(w / "cleaning_rule_validate_errors.json", record)
+        return record
     l = lock(w, p, source)
     write(w / "frozen_cleaning_plan.json", p)
     write(w / "cleaning_plan_lock.json", l)

@@ -365,9 +365,16 @@ def grid(rows):
         return "无\n"
     keys = unique(k for r in rows for k in r)
 
+    def cell(v):
+        if isinstance(v, dict):
+            return "; ".join(f"{k}={cell(x)}" for k, x in v.items()) or "—"
+        if isinstance(v, list):
+            return "; ".join(cell(x) for x in v) or "—"
+        return scalar(v)
+
     def line(items):
         return (
-            "| " + " | ".join(scalar(v).replace("|", "／").replace("\n", " ") for v in items) + " |\n"
+            "| " + " | ".join(cell(v).replace("|", "／").replace("\n", " ") for v in items) + " |\n"
         )
 
     return (

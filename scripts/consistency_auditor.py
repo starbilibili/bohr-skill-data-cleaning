@@ -1,6 +1,19 @@
 from contract_compiler import *
 
 
+def signed_brief(c, report):
+    brief = c.get("brief") or ""
+    if report.get("status") == "complete":
+        return ("status=complete\n" + brief)[:1200]
+    reasons = "; ".join(str(x) for x in arr(report.get("blocking_issues"))[:3])
+    head = "status=partial | blocking_issues: " + " ".join(reasons.split())[:600] + "\n"
+    body = brief or (
+        "审计未通过：实质摘要缺失，详见 gate_report.json 与 validation.json；"
+        "修复阻塞项后重跑 consistency_auditor.py。\n"
+    )
+    return (head + body)[:2450]
+
+
 def audit(a, w):
     o = a.output
     gates = {}
@@ -64,7 +77,15 @@ def audit(a, w):
         schema = discover_output_contract(load(a.case))
         errors = validate_against_contract(c["result"], schema, [])
         require(not errors, str(errors))
-        require(c["result"].get("case_id") == load(a.case)["case_id"] != None, "case_id")
+        expected = load(a.case)["case_id"]
+        variant = select_object_variant(schema, c["result"])
+        vprops = obj(variant.get("properties"))
+        vclosed = variant.get("additionalProperties") is False
+        if schema is True or not vclosed or "case_id" in vprops:
+            require(c["result"].get("case_id") == expected != None, "case_id")
+        else:
+            require("case_id" not in c["result"], "case_id leaked")
+            require(obj(c.get("facts")).get("case_id") == expected != None, "case_id")
 
     def g4():
         m = recount(w, o)
@@ -86,7 +107,13 @@ def audit(a, w):
         require(all(c[k] == v for k, v in expected.items()), "compiled drift")
         require((o / "quality_report.md").read_text() == expected["report"], "report drift")
         r = load(o / "result.json")
-        require(r in (c["result"], downgrade(c["result"], c["schema"], [])), "result drift")
+        allowed = [c["result"], downgrade(c["result"], c["schema"], [])]
+        if (w / "gate_report.json").exists():
+            previous = load(w / "gate_report.json")
+            allowed.append(
+                downgrade_result(c["result"], previous.get("blocking_issues"), c["schema"], [])
+            )
+        require(r in allowed, "result drift")
         for k in set(c["projection"]) & set(c["facts"]):
             require(r[k] == c["facts"][k], "protected field " + k)
 
@@ -138,7 +165,10 @@ def audit(a, w):
 
     def g8():
         b = (o / "final_reply_brief.md").read_text()
-        require(b.strip() and len(b) <= 2500 and b == c["brief"], "brief invalid")
+        allowed = {c["brief"], signed_brief(c, dict(status="complete", blocking_issues=[]))}
+        if (w / "gate_report.json").exists():
+            allowed.add(signed_brief(c, load(w / "gate_report.json")))
+        require(b.strip() and len(b) <= 2500 and b in allowed, "brief invalid")
         require(c["facts"]["uncertainty"], "boundary absent")
         bad = load(w / "data_inventory.json")["blocking_issues"]
         require(not bad, str(bad))
@@ -150,7 +180,11 @@ def audit(a, w):
 
     for n, fn in enumerate((g1, g2, g3, g4, g5, g6, g7, g8), 1):
         gate(n, fn)
-    result = downgrade(c["result"], c["schema"], issues) if issues else c["result"]
+    vnotes = []
+    result = (
+        downgrade_result(c["result"], issues, c["schema"], vnotes) if issues else c["result"]
+    )
+    result_errors = validate_against_contract(result, c["schema"], vnotes) if issues else []
     if issues:
         # Keep the verified working copies available when a published CSV drifted.
         try:
@@ -160,7 +194,17 @@ def audit(a, w):
                     write(o / path, data)
         except (OSError, ValueError, TypeError, KeyError):
             pass
-    write(o / "result.json", result)
+    if not result_errors:
+        write(o / "result.json", result)
+    write(
+        w / "validation.json",
+        dict(
+            stage="consistency_audit",
+            result_errors=result_errors,
+            contract_notes=vnotes,
+            kept_previous_result=bool(result_errors),
+        ),
+    )
     report = dict(
         gates=gates,
         blocking_issues=issues,
@@ -168,6 +212,7 @@ def audit(a, w):
         status="partial" if issues else "complete",
     )
     write(w / "gate_report.json", report)
+    write(o / "final_reply_brief.md", signed_brief(c, report))
     return report
 
 

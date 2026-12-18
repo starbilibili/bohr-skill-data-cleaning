@@ -81,19 +81,44 @@ def fingerprint(o):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--stdlib-only", action="store_true")
+    parser.add_argument("--keep-out", "--dest", dest="keep_out", type=Path)
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
-        w, o = demo(Path(tmp), args.stdlib_only)
+
+    def report(w, o):
+        return dict(
+            status=load(o / "result.json")["status"],
+            summary=load(w / "reconciled_metrics.json")["summary"],
+            fingerprint=fingerprint(o),
+            rollback=load(w / "rollback_verification.json")["passed"],
+        )
+
+    if args.keep_out:
+        base = args.keep_out.resolve()
+        base.mkdir(parents=True, exist_ok=True)
+        w, o = demo(base, args.stdlib_only)
         print(
             dump(
                 dict(
-                    status=load(o / "result.json")["status"],
-                    summary=load(w / "reconciled_metrics.json")["summary"],
-                    fingerprint=fingerprint(o),
-                    rollback=load(w / "rollback_verification.json")["passed"],
+                    **report(w, o),
+                    kept_dir=str(base),
+                    artifacts=[
+                        str(o / name)
+                        for name in (
+                            "result.json",
+                            "cleaned_data.csv",
+                            "cleaning_audit_log.csv",
+                            "quality_report.md",
+                            "tool_trace.json",
+                            "final_reply_brief.md",
+                        )
+                    ],
                 )
             )
         )
+    else:
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+            w, o = demo(Path(tmp), args.stdlib_only)
+            print(dump(report(w, o)))
 
 
 if __name__ == "__main__":

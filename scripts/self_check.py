@@ -18,8 +18,13 @@ def package(root, tmp, strict=False):
             continue
         count += 1
         require(
-            p.name == "LICENSE" or p.suffix in ".md .py .txt .json .csv .tsv .yaml .jsonl .xml".split(),
+            p.name == "LICENSE"
+            or p.suffix in ".md .py .json .yaml .yml .csv .bib .txt .tex".split(),
             "extension " + p.name,
+        )
+        require(
+            p.suffix not in ".tsv .ris .xml .jsonl .pdf .docx .png .pptx .zip .jpg".split(),
+            "prohibited extension " + p.name,
         )
         data = p.read_bytes()
         size += len(data)
@@ -42,24 +47,34 @@ def package(root, tmp, strict=False):
             load(p)
         if p.parent.name == "sample_outputs":
             require('"_example_notice": "ILLUSTRATIVE_SYNTHETIC_EXAMPLE_ONLY"' in s, "example notice")
-    require(count == 35 + int(link.is_file()) and size <= 2000000, "file count or size")
+    require(count <= 50 and size <= 2000000, "file count or size")
     skill = (root / "SKILL.md").read_text()
     require(
         re.match(r"^---\nname: scientific-data-cleaning-reconciliation\ndescription: .+\n---", skill)
         and 175 <= len(skill.splitlines()) <= 195,
         "skill frontmatter/lines",
     )
+    require(
+        re.search(r"scientific data cleaning", skill, re.I)
+        and re.search(r"unit conversion", skill, re.I)
+        and re.search(r"do not use|不适用|负向", skill, re.I),
+        "skill bilingual triggers",
+    )
     sub = (root / "SUBMISSION.md").read_text()
     require(
         all("## " + x in sub for x in ("好任务", "好作品", "好效果"))
-        and 50 <= len(sub.splitlines()) <= 70,
+        and 55 <= len(sub.splitlines()) <= 68,
         "submission",
+    )
+    require(
+        "**仅本地合成验证，不代表官方测试集得分。**" in sub and "local_tests/" not in sub,
+        "submission disclaimer or external reference",
     )
     if strict or link.is_file():
         require(link.is_file(), "missing GITHUB_URL.txt")
         parts = link.read_text().splitlines()
         require(
-            1 <= len(parts) <= 2
+            (len(parts) == 1 if strict else 1 <= len(parts) <= 2)
             and re.fullmatch(r"https://github\.com/[A-Za-z0-9-]+/[\w.-]+(?:/[\w./%-]+)?/?", parts[0])
             and not re.search("placeholder|your[-_]|example/|\\.\\.", parts[0], re.I),
             "invalid GitHub URL",

@@ -50,6 +50,10 @@ def compose(w, case, m, payload, draft, append, projection):
         advisory_issues=warnings,
     )
     result = project_to_contract(schema, facts, payload.get("contract_values"), projection, notes)
+    if isinstance(result, dict) and "uncertainty" in result:
+        result["uncertainty"] = prune_to_schema(
+            result["uncertainty"], field(schema, "uncertainty") or True, schema
+        )
     rows = []
     for t in inv["tables"]:
         f = t["storage_fault_profile"]
@@ -118,7 +122,20 @@ def compose(w, case, m, payload, draft, append, projection):
         )
         + "\n"
     )
-    brief = f"原表 {s['raw_data_rows']} 行，保留 {s['cleaned_rows']} 行，合并 {s['dropped_exact_or_variant_duplicates']} 行，隔离 {s['quarantined_error_rows']} 行。待核 {len(ex)} 项。缺失未填补，不推断总体。\n/app/output/ 下见 result.json、cleaned_data.csv、cleaning_audit_log.csv、quality_report.md、tool_trace.json、final_reply_brief.md。\n"
+    ranges = "; ".join(
+        f"{k} {v['min']}/{v['median']}/{v['max']}"
+        for k, v in list(m["columns"].items())[:3]
+        if v.get("min") is not None
+    )
+    brief = (
+        f"case_id={inv['case_id']}；粒度 {inv['table_granularity']}。\n"
+        f"行账：原始 {s['raw_data_rows']} → 保留 {s['cleaned_rows']}，合并 {s['dropped_exact_or_variant_duplicates']}，隔离 {s['quarantined_error_rows']}，守恒通过。\n"
+        f"格级：有效 {s['n_valid_observed']}（真零 {s['n_measured_zero']}）、ND/LOD {s['n_nd_or_lod']}、缺录 {s['n_missing_sentinel']}、无效 {s['n_invalid']}、越界 {s['n_flagged_outlier']}；单位换算 {s['n_unit_converted']} 格。\n"
+        f"数值列 min/median/max：{ranges}。\n"
+        f"冲突 {s['n_conflict_rows']} 行同键异值均保留；换算与冲突处置见报告第 4、5 章。\n"
+        f"回滚验证{'通过' if m['rollback']['passed'] else '未通过'}；待人工核查 {len(ex)} 项。缺失未填补，不推断总体。\n"
+        "/app/output/：result.json、cleaned_data.csv、cleaning_audit_log.csv、quality_report.md、tool_trace.json、final_reply_brief.md。\n"
+    )
     return dict(
         result=result,
         report=report,
@@ -130,19 +147,7 @@ def compose(w, case, m, payload, draft, append, projection):
 
 
 def downgrade(result, schema, issues):
-    r = copy.deepcopy(result)
-    set_status_alias(r, schema, True)
-    if issues:
-        for k in ("uncertainty", "change_records"):
-            if not closed(schema) or k in properties(schema):
-                msg = "blocking_issues: " + " | ".join(issues)
-                if isinstance(r.get(k), str):
-                    r[k] += "\n" + msg
-                else:
-                    r[k] = arr(r.get(k)) + [msg]
-        if not closed(schema) or "blocking_issues" in properties(schema):
-            r["blocking_issues"] = issues
-    return r
+    return downgrade_result(result, issues, schema, [])
 
 
 def compile_result(a, w):
@@ -167,6 +172,12 @@ def compile_result(a, w):
     write(o / "quality_report.md", candidate["report"])
     write(o / "final_reply_brief.md", candidate["brief"])
     write(o / "result.json", downgrade(candidate["result"], candidate["schema"], []))
+    vnotes = []
+    errors = validate_against_contract(candidate["result"], candidate["schema"], vnotes)
+    write(
+        w / "validation.json",
+        dict(stage="contract_compile", result_errors=errors, contract_notes=vnotes),
+    )
     return dict(candidate_sha256=signature(candidate), advisory_issues=candidate["advisory_issues"])
 
 

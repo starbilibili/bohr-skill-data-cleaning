@@ -34,6 +34,18 @@ def inspect(a, w):
                         ]
 
     cap = max(1, min(6000, a.max_chars))
+    if getattr(a, "summary", False):
+        summary = dict(
+            case_id=inv["case_id"],
+            table_granularity=inv["table_granularity"],
+            tables=[
+                dict(table_id=t["table_id"], rows=t["raw_data_rows"], columns=t["columns"])
+                for t in inv["tables"]
+            ],
+            blocking_issues=inv["blocking_issues"],
+        )
+        print(json.dumps(summary, ensure_ascii=False)[: cap - 1])
+        return dict(matches=len(summary["tables"]), page_sha256=signature(summary))
     limit = min(50, max(1, a.limit))
     out = []
     offset = max(0, a.offset)
@@ -55,8 +67,7 @@ def inspect(a, w):
         if len(out) >= limit or (
             out
             and (
-                len("\n".join(out + [piece]).encode("utf-8")) > 735
-                or len("\n".join(out + [piece])) > cap - 20
+                len("\n".join(out + [piece])) > cap - 20
             )
         ):
             more = True

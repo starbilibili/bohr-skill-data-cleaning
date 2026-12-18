@@ -375,10 +375,167 @@ def chunks(asset, s):
             yield part(len(lines_))
 
 
+def chunk_quote(c):
+    rows = [l.strip() for l in c["text"].splitlines() if l.strip()]
+    return max(rows, key=len)[:120] if rows else ""
+
+
+def emit_skeletons(w, inv):
+    chunks_ = readlines(w / "rule_chunks.jsonl")
+    dict_chunk = next(
+        (c for c in chunks_ if c["role"] == "dictionary" and not c["in_references"]), None
+    )
+    wo_chunk = next(
+        (c for c in chunks_ if c["role"] == "workorder" and not c["in_references"]), None
+    )
+    docs = []
+    for x in inv["assets"]:
+        if x["role"] == "data_dictionary" and x["relpath"].endswith(".json"):
+            try:
+                docs.append(obj(load(w / x["snapshot"])))
+            except (OSError, ValueError):
+                pass
+    columns = {}
+    for doc in docs:
+        columns.update(obj(doc.get("columns")))
+    keys = next((doc["composite_key_fields"] for doc in docs if doc.get("composite_key_fields")), [])
+
+    def cite():
+        if wo_chunk:
+            return dict(
+                rule_source="workorder", anchor=wo_chunk["anchor"], quote=chunk_quote(wo_chunk)
+            )
+        return dict(
+            rule_source="inferred_from_schema",
+            rationale="skeleton placeholder; confirm against the real dictionary or workorder before freezing",
+        )
+
+    mappings = []
+    for t in inv["tables"]:
+        for col in t["columns"]:
+            desc = obj(columns.get(col))
+            entry = dict(
+                table_id=t["table_id"],
+                raw_col=col,
+                canonical_col=desc.get("canonical_col") or col,
+                type=desc.get("type") or "text",
+            )
+            for k in ("source_unit", "target_unit", "precision_policy", "date_policy"):
+                if k in desc:
+                    entry[k] = desc[k]
+            if desc and dict_chunk:
+                entry.update(
+                    rule_source="dictionary",
+                    anchor=dict_chunk["anchor"],
+                    quote=chunk_quote(dict_chunk),
+                )
+            else:
+                entry.update(
+                    rule_source="inferred_from_schema",
+                    rationale="header-only placeholder; confirm semantics and units against evidence",
+                )
+            mappings.append(entry)
+    qc_rules = []
+    for col, desc in columns.items():
+        desc = obj(desc)
+        if desc.get("type") in ("number", "integer") and any(k in desc for k in ("min", "max")):
+            rule = dict(
+                column=desc.get("canonical_col") or col,
+                kind="physical_qc_bound",
+                action="flag_only",
+            )
+            for k in ("min", "max"):
+                if k in desc:
+                    rule[k] = desc[k]
+            if dict_chunk:
+                rule.update(
+                    rule_source="dictionary",
+                    anchor=dict_chunk["anchor"],
+                    quote=chunk_quote(dict_chunk),
+                )
+            else:
+                rule.update(cite())
+            qc_rules.append(rule)
+    plan = dict(
+        table_granularity=inv["table_granularity"],
+        prohibit_imputation=inv["prohibit_imputation"],
+        prohibit_population_inference=True,
+        column_mappings=mappings,
+        missing_rules=[dict(state=state, obs_flag=flag, **cite()) for state, flag in FLAGS.items()],
+        unit_rules=[],
+        qc_rules=qc_rules,
+        dedup_policy=dict(composite_key_fields=list(keys), **cite()),
+    )
+    write(w / "cleaning_plan_skeleton.json", plan)
+    claims = []
+    for i, category in enumerate(CATEGORIES, 1):
+        claim = dict(
+            id=f"C{i:02}",
+            category=category,
+            text="TODO: replace with a verified statement for " + category,
+        )
+        if wo_chunk:
+            claim.update(anchor=wo_chunk["anchor"], quote=chunk_quote(wo_chunk))
+        else:
+            claim.update(anchor="", quote="")
+        claims.append(claim)
+    payload = dict(
+        unresolved_exceptions=["$audit"],
+        duplicate_conflict_resolutions=[],
+        uncertainty=["TODO: unresolved items, granularity limits and prohibited population inference"],
+        claims=claims,
+        contract_values={},
+    )
+    write(w / "reconciliation_payload_skeleton.json", payload)
+
+
+def bootstrap(a, w, case):
+    notes = []
+    problems = []
+    case_obj = {}
+    try:
+        case_obj = obj(load(case))
+        if not case_obj:
+            problems.append("case.json is not a JSON object")
+    except (OSError, ValueError) as e:
+        problems.append("case unreadable: " + str(e)[:160])
+    schema = discover_output_contract(case_obj, notes)
+    result, errors = build_partial_result(
+        schema,
+        dict(
+            case_id=case_obj.get("case_id"),
+            status="partial",
+            sources=[],
+            uncertainty=["bootstrap checkpoint only"],
+            change_records=[],
+        ),
+        notes,
+    )
+    write(a.output / "result.json", result)
+    write(
+        w / "partial_diagnostics.json",
+        dict(
+            phase="bootstrap",
+            case_id=case_obj.get("case_id"),
+            result_errors=errors,
+            contract_notes=notes,
+            blocking_issues=unique(problems + errors),
+        ),
+    )
+    return dict(
+        status="bootstrapped",
+        case_id=case_obj.get("case_id"),
+        result_errors=errors,
+        blocking_issues=unique(problems + errors),
+    )
+
+
 def inventory(a, w):
     root = a.input.resolve()
     case = (a.case or root / "case.json").resolve()
     task = (a.task or root / "task.md").resolve()
+    if getattr(a, "bootstrap", False):
+        return bootstrap(a, w, case)
     bad = []
     notes = []
     assets = []
@@ -386,14 +543,32 @@ def inventory(a, w):
     rules = []
     case_obj = {}
     exclude = {Path(x).as_posix() for x in a.exclude if Path(x).as_posix() != "."}
-    write(
-        a.output / "result.json",
+    case_seed = {}
+    try:
+        case_seed = obj(load(case))
+    except (OSError, ValueError):
+        pass
+    early_notes = []
+    early_schema = discover_output_contract(case_seed, early_notes)
+    early, early_errors = build_partial_result(
+        early_schema,
         dict(
-            case_id=None,
+            case_id=case_seed.get("case_id"),
             status="partial",
             sources=[],
             uncertainty=["inventory in progress"],
             change_records=[],
+        ),
+        early_notes,
+    )
+    write(a.output / "result.json", early)
+    write(
+        w / "partial_diagnostics.json",
+        dict(
+            phase="inventory_start",
+            result_errors=early_errors,
+            contract_notes=early_notes,
+            blocking_issues=[],
         ),
     )
 
@@ -578,8 +753,10 @@ def inventory(a, w):
         )
     brief.extend(c["anchor"] + c["text"][:90] for c in rules if not c["in_references"])
     write(w / "inventory_digest.md", "\n".join(brief)[:1800])
-    write(
-        a.output / "result.json",
+    final_notes = []
+    schema = discover_output_contract(case_obj, final_notes)
+    result, result_errors = build_partial_result(
+        schema,
         dict(
             case_id=inv["case_id"],
             status="partial",
@@ -587,8 +764,33 @@ def inventory(a, w):
             uncertainty=bad + notes + ["inventory only"],
             change_records=[],
         ),
+        final_notes,
     )
-    return dict(inventory_sha256=signature(inv), tables=len(tables), blocking_issues=bad)
+    write(a.output / "result.json", result)
+    write(
+        w / "partial_diagnostics.json",
+        dict(
+            phase="inventory",
+            case_id=inv["case_id"],
+            result_errors=result_errors,
+            contract_notes=final_notes,
+            blocking_issues=bad,
+            pending=[
+                "cleaning_plan",
+                "reconciliation_payload",
+                "quality_reconcile",
+                "contract_compile",
+                "consistency_audit",
+            ],
+        ),
+    )
+    emit_skeletons(w, inv)
+    return dict(
+        inventory_sha256=signature(inv),
+        tables=len(tables),
+        result_errors=result_errors,
+        blocking_issues=bad,
+    )
 
 
 if __name__ == "__main__":
