@@ -428,6 +428,7 @@ def _terminal_summary(ctx, gate=None):
         case_id=st.get("case_id") or diag.get("case_id") or res_obj.get("case_id"),
         status=st.get("status") or diag.get("status"),
         result_status=res_obj.get("status"),
+        output_dir=str(o),
         current_step=st.get("current_step"),
         completed_steps=st.get("completed_steps"),
         failed_step=st.get("failed_step"),

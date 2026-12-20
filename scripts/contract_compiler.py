@@ -30,7 +30,7 @@ def bounded_grid(rows, max_rows=80):
     )
 
 
-def _build_brief(inv, s, m, ex, out_dir="/app/output"):
+def _build_brief(inv, s, m, ex):
     ranges = "; ".join(
         f"{k} {v.get(KEY_MIN)}/{v.get(KEY_MED)}/{v.get(KEY_MAX)}"
         for k, v in list(m["columns"].items())[:3]
@@ -58,20 +58,19 @@ def _build_brief(inv, s, m, ex, out_dir="/app/output"):
         f"有效观测 min/median/max（已排越界/缺失）：{ranges}。\n"
         f"冲突 {n_conf} 行同键异值均保留；换算与冲突处置见报告第 4、5 章。\n"
         f"回滚验证{rb_txt}；待人工核查 {len(ex)} 项。缺失未填补，不推断总体。\n"
-        f"{str(out_dir).rstrip('/')}/：result.json、cleaned_data.csv、cleaning_audit_log.csv、quality_report.md、tool_trace.json、final_reply_brief.md。\n"
+        "输出目录（$O）：result.json、cleaned_data.csv、cleaning_audit_log.csv、quality_report.md、tool_trace.json、final_reply_brief.md。\n"
     )
     if estimate_tokens(raw_brief) <= BRIEF_MAX_TOKENS and len(raw_brief) <= BRIEF_MAX_CHARS:
         return raw_brief
-    od = str(out_dir).rstrip("/")
     return compile_final_reply_brief(
         status="partial",
         deliverables=[
-            f"{od}/result.json",
-            f"{od}/cleaned_data.csv",
-            f"{od}/cleaning_audit_log.csv",
-            f"{od}/quality_report.md",
-            f"{od}/tool_trace.json",
-            f"{od}/final_reply_brief.md",
+            "result.json",
+            "cleaned_data.csv",
+            "cleaning_audit_log.csv",
+            "quality_report.md",
+            "tool_trace.json",
+            "final_reply_brief.md",
         ],
         findings=[
             f"case_id={cid}；粒度 {gran}。",
@@ -203,9 +202,7 @@ def compose(w, case, m, payload, draft, append, projection):
         )
         + "\n"
     )
-    st_p = w / "state.json"
-    out_dir_lbl = (obj(load(st_p).get("paths")).get("output") if st_p.is_file() else None) or "/app/output"
-    brief = _build_brief(inv, s, m, ex, out_dir=out_dir_lbl)
+    brief = _build_brief(inv, s, m, ex)
     return dict(
         result=result,
         report=report,
