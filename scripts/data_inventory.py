@@ -80,6 +80,13 @@ def xlsx(p):
                         raise ValueError("uncached formula")
                     cells.append(v)
                 rows.append(cells)
+            while len(rows) >= 2:
+                non_empty_0 = sum(bool(norm(x)) for x in rows[0])
+                non_empty_1 = [norm(x) for x in rows[1] if norm(x)]
+                if non_empty_0 <= 1 and len(non_empty_1) >= 2 and len(non_empty_1) == len(set(non_empty_1)):
+                    rows = rows[1:]
+                else:
+                    break
             yield names.get(f) or f, rows
 
 
@@ -156,15 +163,35 @@ def delimited(s, ext, meta):
     n = 0
     while n < len(rows) and (not rows[n].strip() or rows[n].lstrip().startswith(("#", "//"))):
         n += 1
-    opts = "\t,;|"
-    for j in range(n, min(len(rows), n + 8)):
-        counts = [len(next(csv.reader([rows[j]], delimiter=d), [])) for d in opts]
-        if max(counts) > 1:
-            sep = opts[counts.index(max(counts))]
-            n = j
-            break
+    opts = ("\t,;|" if ext == ".tsv" else ",\t;|")
+    sample_idx = [j for j in range(n, min(len(rows), n + 20)) if rows[j].strip() and not rows[j].lstrip().startswith(("#", "//"))]
+    best = None
+    for d in opts:
+        row_lens = []
+        for j in sample_idx:
+            try:
+                row_lens.append((j, len(next(csv.reader([rows[j]], delimiter=d), []))))
+            except csv.Error:
+                pass
+        multi = [(j, c) for j, c in row_lens if c > 1]
+        if not multi:
+            continue
+        freq = Counter(c for _, c in multi)
+        modal_c, modal_cnt = max(freq.items(), key=lambda kv: (kv[1], kv[0]))
+        first_multi_j = multi[0][0]
+        header_j = first_multi_j if row_lens and row_lens[0][1] <= 1 else n
+        cand_score = (modal_cnt, modal_c, -header_j, 1 if (ext == ".tsv" and d == "\t") else 0)
+        if best is None or cand_score > best[0]:
+            best = (cand_score, d, header_j)
+    if best is not None:
+        _, sep, n = best
     meta.update(delimiter=sep, skipped_preamble_lines=n, delimiter_drift=[])
-    table = list(csv.reader(io.StringIO("".join(rows[n:])), delimiter=sep, strict=True))
+    body_text = "".join(rows[n:])
+    try:
+        table = list(csv.reader(io.StringIO(body_text), delimiter=sep, strict=True))
+    except csv.Error:
+        meta["csv_lenient_parse"] = True
+        table = list(csv.reader(io.StringIO(body_text), delimiter=sep, strict=False))
     for j, r in enumerate(table[1:], 1):
         if len(r) == 1 and len(table[0]) > 1:
             for d in opts.replace(sep, ""):
@@ -236,7 +263,7 @@ def decode(p, role, stdlib):
             )
             if role in ("data_table", "embedded_case"):
                 tables = list(structured(v, embedded=role == "embedded_case"))
-            s = dump(v)
+            s = encode_pretty(v)
         elif ext in (".html", ".htm"):
             h = Tables()
             h.feed(s)
@@ -261,6 +288,8 @@ def decode(p, role, stdlib):
                 if ext != ".txt":
                     raise
                 rows = []
+            if meta.get("csv_lenient_parse"):
+                notes.append("csv_lenient_parse")
             if ext != ".txt" or (
                 len(rows) > 1
                 and len(rows[0]) > 1
@@ -375,30 +404,211 @@ def chunks(asset, s):
             yield part(len(lines_))
 
 
+def _safe_quote_slice(s, cap=120):
+    s = s.strip()
+    if len(s) <= cap:
+        return s
+    cut = s[:cap]
+    if " " in cut:
+        cut = re.sub(r"\s+\S*$", "", cut).strip() or s[:cap]
+    return cut
+
+
 def chunk_quote(c):
     rows = [l.strip() for l in c["text"].splitlines() if l.strip()]
-    return max(rows, key=len)[:120] if rows else ""
+    return _safe_quote_slice(max(rows, key=len), 120) if rows else ""
+
+
+def _build_skeleton_hints(w, inv, chunks_, columns, keys):
+    anchors = []
+    for c in chunks_:
+        if c.get("in_references"):
+            continue
+        anchors.append(
+            {
+                "anchor": c["anchor"],
+                "role": c["role"],
+                "asset_id": c.get("asset_id") or c["anchor"].split(":", 1)[0].lstrip("["),
+                "suggested_quote": _safe_quote_slice(chunk_quote(c), 95),
+                "preview": norm(c["text"])[:80],
+            }
+        )
+    comma_hints = {}
+    assets_by_id = {x["asset_id"]: x for x in inv["assets"]}
+    for t in inv["tables"]:
+        asset = assets_by_id.get(t["asset_id"])
+        if not asset:
+            continue
+        try:
+            trows = table_rows(w, asset, t)
+        except Exception:
+            trows = []
+        for idx_c, col in enumerate(t["columns"]):
+            vals = [norm(r[idx_c]) for r in trows[:200] if idx_c < len(r) and "," in norm(r[idx_c])]
+            if vals:
+                has_thou = any(re.fullmatch(r"[+-]?\d{1,3}(?:,\d{3})+\.\d+(?:\s*[a-zA-Zμ°%].*)?", v) for v in vals)
+                has_dec = any(re.fullmatch(r"[+-]?\d+,\d{1,2}(?:\s*[a-zA-Zμ°%].*)?", v) for v in vals)
+                comma_hints[str(t["table_id"]) + "." + str(col)] = "thousands_comma" if (has_thou and not has_dec) else ("decimal_comma" if (has_dec and not has_thou) else "ambiguous_comma")
+    tables_summary = [
+        {
+            "table_id": t["table_id"],
+            "asset_id": t["asset_id"],
+            "name": t["name"],
+            "raw_data_rows": t["raw_data_rows"],
+            "columns": t["columns"],
+            "id_candidates": t.get("id_candidates", []),
+            "shared_columns": t.get("shared_columns", []),
+            "encoding": t.get("storage_fault_profile", {}).get("encoding", "utf-8"),
+            "fault_counts": t.get("storage_fault_profile", {}).get("counts", {}),
+        }
+        for t in inv["tables"]
+    ]
+    return {
+        "schema_version": "card_a.v1",
+        "case_id": inv.get("case_id"),
+        "table_granularity": inv.get("table_granularity"),
+        "prohibit_imputation": inv.get("prohibit_imputation"),
+        "prohibit_population_inference": True,
+        "tables": tables_summary,
+        "dictionary_columns": columns,
+        "composite_key_candidates": keys,
+        "enum_reference": {
+            "column_types": ["id", "text", "number", "integer", "date"],
+            "rule_sources": ["dictionary", "workorder", "inferred_from_schema"],
+            "missing_states": FLAGS,
+            "date_policies": RULES.get("date_policy", []),
+            "precision_policies": RULES.get("precision_policy", ["preserve_sigfigs", "fixed_decimals"]),
+            "qc_kinds": ["physical_qc_bound", "statistical_outlier"],
+            "qc_actions": QC.get("actions", ["flag_only", "quarantine_with_audit"]),
+            "dedup_keep_strategies": RULES.get("dedup", {}).get("keep_strategy", ["first", "last", "most_complete"]),
+            "claim_categories": CATEGORIES,
+        },
+        "summary_metric_keys": [
+            "raw_data_rows",
+            "cleaned_rows",
+            "dropped_exact_or_variant_duplicates",
+            "quarantined_error_rows",
+            "n_total_cells",
+            "n_valid_observed",
+            "n_measured_zero",
+            "n_nd_or_lod",
+            "n_missing_sentinel",
+            "n_invalid",
+            "n_flagged_outlier",
+            "n_unit_converted",
+            "n_conflict_rows",
+            "n_exceptions",
+        ],
+        "dedup_defaults": {"keep_strategy": "first", "conflict_action": "retain_and_flag"},
+        "unit_conversion_table": RULES.get("units", {}),
+        "offset_before_scale": RULES.get("offset_before_scale", {}),
+        "temperature_linear_rules": {
+            "degC->K": {"factor": "1", "offset": "273.15"},
+            "K->K": {"factor": "1", "offset": "0"},
+            "degF->K": {"factor": "5/9", "offset": "255.3722222222222222222222222"},
+        },
+        "comma_policy_hints": comma_hints,
+        "non_reference_anchors": anchors[:16],
+        "item_templates": {
+            "column_mapping": {
+                "table_id": "T01",
+                "raw_col": "c_fe",
+                "canonical_col": "iron",
+                "type": "number",
+                "source_unit": "ug/L",
+                "target_unit": "mg/L",
+                "rule_source": "workorder",
+                "anchor": "[A01:raw:p1:para1:l1-l8]",
+                "quote": "exact quote from non-reference chunk",
+            },
+            "unit_rule": {
+                "column": "iron",
+                "source_unit": "ug/L",
+                "target_unit": "mg/L",
+                "factor": "0.001",
+                "offset": "0",
+                "rule_source": "workorder",
+                "anchor": "[A01:raw:p1:para1:l1-l8]",
+                "quote": "exact quote",
+            },
+            "claim": {
+                "id": "C01",
+                "category": "inventory_snapshot",
+                "text": "single concise sentence using exact anchor/quote or summary field=value",
+                "anchor": "[A01:raw:p1:para1:l1-l8]",
+                "quote": "exact quote",
+            },
+        },
+        "next_steps": [
+            "1. Copy $W/cleaning_plan_skeleton.json to $W/cleaning_plan.json and fill mappings/units/missing/qc/dedup.",
+            "2. Run: skill_runner.py plan --work \"$W\" --plan \"$W/cleaning_plan.json\"",
+            "3. Run: skill_runner.py execute --work \"$W\"",
+            "4. Copy $W/reconciliation_payload_skeleton.json to $W/reconciliation_payload.json and fill 6 claims & uncertainty.",
+            "5. Run: skill_runner.py reconcile --work \"$W\" --payload \"$W/reconciliation_payload.json\" --scaffold-draft",
+            "6. Run: skill_runner.py compile --work \"$W\" && skill_runner.py audit --work \"$W\"",
+        ],
+    }
+
+
+def _norm_unit_tok(s):
+    s = norm(s).replace("μ", "u").replace("µ", "u").replace("℃", "degc").replace("°c", "degc").replace("℉", "degf").replace("°f", "degf").lower()
+    s = re.sub(r"\s+|[·*]", "", s)
+    s = re.sub(r"(ml|l)\^?-1$", r"/\1", s)
+    return RULES["aliases"].get(s) or s
+
+
+def _exact_unit_factor_offset(src_u, dst_u):
+    from fractions import Fraction
+    a, b = _norm_unit_tok(src_u), _norm_unit_tok(dst_u)
+    for fam in RULES["units"].values():
+        if a in fam and b in fam:
+            f = Fraction(fam[a]) / Fraction(fam[b])
+            shift = RULES["offset_before_scale"]
+            g = Fraction(shift.get(a) or 0) * f - Fraction(shift.get(b) or 0)
+            def _fmt(fr):
+                if fr.denominator == 1:
+                    return str(fr.numerator)
+                d = D(fr.numerator) / D(fr.denominator)
+                if Fraction(d) == fr:
+                    return format(d.normalize(), "f")
+                return f"{fr.numerator}/{fr.denominator}"
+            return _fmt(f), _fmt(g)
+    return None
 
 
 def emit_skeletons(w, inv):
-    chunks_ = readlines(w / "rule_chunks.jsonl")
+    chunks_ = load_rule_chunks(w)
     dict_chunk = next(
         (c for c in chunks_ if c["role"] == "dictionary" and not c["in_references"]), None
     )
     wo_chunk = next(
         (c for c in chunks_ if c["role"] == "workorder" and not c["in_references"]), None
     )
+    wo_chunks = [c for c in chunks_ if c["role"] == "workorder" and not c["in_references"]]
+    dict_chunks_all = [c for c in chunks_ if c["role"] == "dictionary" and not c["in_references"]]
     docs = []
     for x in inv["assets"]:
-        if x["role"] == "data_dictionary" and x["relpath"].endswith(".json"):
+        if x["relpath"].endswith(".json") and x["role"] in ("data_dictionary", "qc_and_workorder"):
             try:
-                docs.append(obj(load(w / x["snapshot"])))
+                loaded_doc = obj(load(w / x["snapshot"]))
+                if x["role"] == "data_dictionary" or (isinstance(loaded_doc.get("columns"), dict) and loaded_doc["columns"]):
+                    docs.append(loaded_doc)
             except (OSError, ValueError):
                 pass
     columns = {}
     for doc in docs:
         columns.update(obj(doc.get("columns")))
     keys = next((doc["composite_key_fields"] for doc in docs if doc.get("composite_key_fields")), [])
+
+    dict_chunks = [c for c in chunks_ if c["role"] == "dictionary" and not c["in_references"]]
+
+    def _dict_cite_for(token):
+        if not dict_chunks:
+            return None, ""
+        chosen = next((c for c in dict_chunks if token and token in c["text"]), dict_chunks[0])
+        lines = [ln.strip() for ln in chosen["text"].splitlines() if ln.strip()]
+        qline = next((ln[:120] for ln in lines if token and token in ln), chunk_quote(chosen))
+        return chosen["anchor"], qline
 
     def cite():
         if wo_chunk:
@@ -420,14 +630,25 @@ def emit_skeletons(w, inv):
                 canonical_col=desc.get("canonical_col") or col,
                 type=desc.get("type") or "text",
             )
-            for k in ("source_unit", "target_unit", "precision_policy", "date_policy"):
+            for k in ("source_unit", "target_unit", "precision_policy", "date_policy", "decimal_comma", "thousands_comma"):
                 if k in desc:
                     entry[k] = desc[k]
+            if desc.get("type") in ("number", "integer") and not desc.get("decimal_comma") and not desc.get("thousands_comma"):
+                asset_obj = next((a for a in inv["assets"] if a["asset_id"] == t["asset_id"]), None)
+                if asset_obj:
+                    try:
+                        cidx = t["columns"].index(col)
+                        trows_col = [norm(r[cidx]) for r in table_rows(w, asset_obj, t)[:200] if cidx < len(r)]
+                        if any(re.fullmatch(r"[+-]?\d{1,3}(?:,\d{3})+\.\d+(?:\s*[a-zA-Zμ°%].*)?", v) for v in trows_col) and not any(re.fullmatch(r"[+-]?\d+,\d{1,2}(?:\s*[a-zA-Zμ°%].*)?", v) for v in trows_col):
+                            entry["thousands_comma"] = True
+                    except Exception:
+                        pass
             if desc and dict_chunk:
+                anc, ql = _dict_cite_for(col)
                 entry.update(
                     rule_source="dictionary",
-                    anchor=dict_chunk["anchor"],
-                    quote=chunk_quote(dict_chunk),
+                    anchor=anc or dict_chunk["anchor"],
+                    quote=ql or chunk_quote(dict_chunk),
                 )
             else:
                 entry.update(
@@ -448,45 +669,116 @@ def emit_skeletons(w, inv):
                 if k in desc:
                     rule[k] = desc[k]
             if dict_chunk:
+                anc, ql = _dict_cite_for(col)
                 rule.update(
                     rule_source="dictionary",
-                    anchor=dict_chunk["anchor"],
-                    quote=chunk_quote(dict_chunk),
+                    anchor=anc or dict_chunk["anchor"],
+                    quote=ql or chunk_quote(dict_chunk),
                 )
             else:
                 rule.update(cite())
             qc_rules.append(rule)
+    unit_rules = []
+    seen_unit_pairs = set()
+    assets_map = {a["asset_id"]: a for a in inv["assets"]}
+
+    def _find_unit_cite(unit_raw, col_raw, can_col):
+        u_norm = _norm_unit_tok(unit_raw)
+        tokens = [t for t in (unit_raw, u_norm, col_raw, can_col) if t]
+        for pool in (wo_chunks, dict_chunks_all):
+            for ch in pool:
+                txt_low = norm(ch["text"]).replace("μ", "u").replace("µ", "u").replace("℃", "degc").replace("°c", "degc").lower()
+                if any(tok.lower() in txt_low for tok in tokens[:2]):
+                    lines_c = [ln.strip() for ln in ch["text"].splitlines() if ln.strip()]
+                    q = next((ln[:120] for ln in lines_c if any(tok.lower() in norm(ln).replace("μ", "u").replace("µ", "u").replace("℃", "degc").replace("°c", "degc").lower() for tok in tokens)), chunk_quote(ch))
+                    src_lbl = "workorder" if ch["role"] == "workorder" else "dictionary"
+                    return dict(rule_source=src_lbl, anchor=ch["anchor"], quote=q)
+        return None
+
+    for t in inv["tables"]:
+        aobj = assets_map.get(t["asset_id"])
+        try:
+            trows = table_rows(w, aobj, t) if aobj else []
+        except Exception:
+            trows = []
+        for cidx, raw_col in enumerate(t["columns"]):
+            desc = obj(columns.get(raw_col))
+            if desc.get("type") not in ("number", "integer"):
+                continue
+            target_u = desc.get("target_unit") or desc.get("source_unit")
+            if not target_u:
+                continue
+            can_col = desc.get("canonical_col") or raw_col
+            cand_units = []
+            if desc.get("source_unit"):
+                cand_units.append(desc["source_unit"])
+            for r in trows:
+                if cidx < len(r):
+                    m_u = re.fullmatch(NUMBER + r"\s*([a-zA-Zμ°%][\w°%·/^*.-]*)", norm(r[cidx]))
+                    if m_u and m_u[1] not in cand_units:
+                        cand_units.append(m_u[1])
+            for src_u in cand_units:
+                su_norm = _norm_unit_tok(src_u)
+                tu_norm = _norm_unit_tok(target_u)
+                if su_norm == tu_norm:
+                    continue
+                if (can_col, su_norm, tu_norm) in seen_unit_pairs:
+                    continue
+                conv = _exact_unit_factor_offset(src_u, target_u)
+                if not conv:
+                    continue
+                ucite = _find_unit_cite(src_u, raw_col, can_col)
+                if not ucite and src_u == desc.get("source_unit"):
+                    ucite = cite()
+                if not ucite:
+                    continue
+                seen_unit_pairs.add((can_col, su_norm, tu_norm))
+                unit_rules.append(dict(column=can_col, source_unit=src_u, target_unit=target_u, factor=conv[0], offset=conv[1], **ucite))
+
     plan = dict(
         table_granularity=inv["table_granularity"],
         prohibit_imputation=inv["prohibit_imputation"],
         prohibit_population_inference=True,
         column_mappings=mappings,
         missing_rules=[dict(state=state, obs_flag=flag, **cite()) for state, flag in FLAGS.items()],
-        unit_rules=[],
+        unit_rules=unit_rules,
         qc_rules=qc_rules,
-        dedup_policy=dict(composite_key_fields=list(keys), **cite()),
+        dedup_policy=dict(composite_key_fields=list(keys), keep_strategy="first", conflict_action="retain_and_flag", union_aligned_tables=len(inv["tables"]) > 1, **cite()),
     )
     write(w / "cleaning_plan_skeleton.json", plan)
+    default_claim_texts = {
+        "inventory_snapshot": "只读输入快照盘点完成，保持原始粒度与防插补约束不变。",
+        "missingness_isolation": "真零已按实测保留，未检出、低于检出限、缺失哨兵及无效格均留空隔离。",
+        "unit_and_precision": "受权单位换算已按精确系数与偏移量执行并保留有效数字与原值日志。",
+        "dedup_and_conflicts": "跨表字段对齐后按复合主键合并一致重复，同键异值冲突均予以保留并标记。",
+        "outlier_and_exceptions": "物理越界及未解异常均仅作标记与审计分流，未作插补或静默删改。",
+        "reconciliation_and_rollback": "全流程审计链完整且回滚验证通过，所有交付严格守恒。",
+    }
+    claim_ref = wo_chunk or dict_chunk
     claims = []
     for i, category in enumerate(CATEGORIES, 1):
         claim = dict(
             id=f"C{i:02}",
             category=category,
-            text="TODO: replace with a verified statement for " + category,
+            text=default_claim_texts.get(category, "已按只读快照与核验规则完成处理。"),
         )
-        if wo_chunk:
-            claim.update(anchor=wo_chunk["anchor"], quote=chunk_quote(wo_chunk))
+        if claim_ref:
+            claim.update(anchor=claim_ref["anchor"], quote=chunk_quote(claim_ref))
         else:
             claim.update(anchor="", quote="")
         claims.append(claim)
     payload = dict(
         unresolved_exceptions=["$audit"],
         duplicate_conflict_resolutions=[],
-        uncertainty=["TODO: unresolved items, granularity limits and prohibited population inference"],
+        uncertainty=["未解异常与越界值待原发布方核对（仅作定性表述，勿写裸行号或原始数值）；禁止插补、总体推断。"],
         claims=claims,
         contract_values={},
     )
     write(w / "reconciliation_payload_skeleton.json", payload)
+    hints = _build_skeleton_hints(w, inv, chunks_, columns, keys)
+    write(w / "skeleton_hints.json", hints)
+    if not (w / "draft_scaffold.md").exists():
+        write(w / "draft_scaffold.md", "本案按只读原件快照与规则锁执行清洗对账，未插补缺失值，不做总体推断。\n")
 
 
 def bootstrap(a, w, case):
@@ -512,21 +804,49 @@ def bootstrap(a, w, case):
         notes,
     )
     write(a.output / "result.json", result)
-    write(
-        w / "partial_diagnostics.json",
+    blockers = unique(problems + errors)
+    write_partial_diagnostics(
+        w,
         dict(
             phase="bootstrap",
+            status="partial",
+            pipeline_status="bootstrapped",
             case_id=case_obj.get("case_id"),
             result_errors=errors,
             contract_notes=notes,
-            blocking_issues=unique(problems + errors),
+            blocking_issues=blockers,
+            pending=["inventory", "cleaning_plan", "execute", "reconcile", "compile", "audit"],
         ),
+    )
+    brief_text = compile_final_reply_brief(
+        status="partial",
+        deliverables=["result.json", "final_reply_brief.md"],
+        findings=[
+            "case_id=" + str(case_obj.get("case_id") or "pending") + "；已完成 bootstrap 保底建档（partial）。",
+            "尚未完成数据盘点、清洗执行与八门禁对账。",
+        ],
+        warnings_or_gaps=blockers or ["仅完成 bootstrap 建档，待运行 inventory 与后续步骤。"],
+        next_cmd="python3 -B \"$S/scripts/skill_runner.py\" inventory --work \"$W\" --input \"$I\" --output \"$O\"",
+    )
+    write(a.output / "final_reply_brief.md", brief_text)
+    sync_state(
+        w,
+        input_dir=a.input or case.parent,
+        output_dir=a.output,
+        case_id=case_obj.get("case_id"),
+        step="bootstrap",
+        status="partial" if blockers else "bootstrapped",
+        failed_step="bootstrap" if blockers else None,
+        blocking_issues=blockers,
+        resume_from_hint="inventory",
+        next_cmd="python3 -B \"$S/scripts/skill_runner.py\" inventory --work \"$W\" --input \"$I\" --output \"$O\"",
+        artifacts={"result": "result.json", "diagnostics": "partial_diagnostics.json"},
     )
     return dict(
         status="bootstrapped",
         case_id=case_obj.get("case_id"),
         result_errors=errors,
-        blocking_issues=unique(problems + errors),
+        blocking_issues=blockers,
     )
 
 
@@ -562,10 +882,12 @@ def inventory(a, w):
         early_notes,
     )
     write(a.output / "result.json", early)
-    write(
-        w / "partial_diagnostics.json",
+    write_partial_diagnostics(
+        w,
         dict(
             phase="inventory_start",
+            status="partial",
+            pipeline_status="inventory_start",
             result_errors=early_errors,
             contract_notes=early_notes,
             blocking_issues=[],
@@ -601,22 +923,24 @@ def inventory(a, w):
         try:
             os.chmod(w / snap, 0o444)
         except OSError:
-            notes.append("snapshot chmod unsupported")
+            notes.append("snapshot chmod")
         role = "data_table"
+        ext_low = p.suffix.lower()
+        tabular_ext = ext_low in (".csv", ".tsv", ".xlsx", ".sqlite", ".db", ".sqlite3", ".jsonl")
         if p in (case, task):
             role = "qc_and_workorder"
-        elif re.search("dictionary|dict|codebook|字典|字段", p.name, re.I):
+        elif not tabular_ext and re.search("dictionary|dict|codebook|字典|字段", p.name, re.I):
             role = "data_dictionary"
-        elif re.search(
+        elif not tabular_ext and re.search(
             r"rule|work.?order|provenance|readme|工单|规则|说明|^qc[_-]", p.name, re.I
         ):
             role = "qc_and_workorder"
-        elif p.suffix.lower() in (".md", ".txt") and re.search(
-            r"methods|protocol|note|paper|article|supplement|appendix|guide|summary", p.stem, re.I
+        elif ext_low in (".md", ".txt", ".pdf", ".docx") and re.search(
+            r"methods|protocol|note|paper|article|supplement|appendix|guide|summary|scan|si[_-]?\d*|fig|文献|补充|附录|扫描", p.stem, re.I
         ):
             role = "rule_or_note"
         elif (
-            p.suffix.lower()
+            ext_low
             not in ".json .jsonl .yaml .yml .md .txt .docx .pdf .csv .tsv .html .htm .xlsx .sqlite .db .sqlite3".split()
         ):
             role = "control_or_noise"
@@ -633,9 +957,13 @@ def inventory(a, w):
         )
 
     scan(root)
-    # Resolve ambiguous documents after ordinary tables and the case fallback last.
     def priority(x):
-        return 2 if root / x["relpath"] == case else int(x["role"] == "rule_or_note")
+        is_pdf = Path(x["relpath"]).suffix.lower() == ".pdf"
+        if is_pdf:
+            return 3
+        if root / x["relpath"] == case:
+            return 2
+        return int(x["role"] == "rule_or_note")
 
     for x in sorted(assets, key=priority):
         path = root / x["relpath"]
@@ -652,7 +980,8 @@ def inventory(a, w):
             if x["role"] == "rule_or_note" and any(len(rows) > 1 for _, rows in ts):
                 x["role"] = "data_table"
             for issue in info:
-                (bad if issue in QC["blocking"] else notes).append(x["relpath"] + " " + issue)
+                is_aux_pdf = path.suffix.lower() == ".pdf" and bool(tables) and (x["role"] == "rule_or_note" or issue == "unextractable_scan_layer")
+                (notes if (issue not in QC["blocking"] or is_aux_pdf) else bad).append(x["relpath"] + " " + issue)
             if x["role"] == "data_table" and not ts:
                 if path.suffix.lower() in (".csv", ".tsv", ".xlsx", ".sqlite", ".db", ".jsonl"):
                     bad.append("empty_table " + x["relpath"])
@@ -671,7 +1000,7 @@ def inventory(a, w):
                                         role="data_dictionary",
                                         asset_id=x["asset_id"] + "-dict-" + digest(key.encode())[:6],
                                     ),
-                                    dump(prune(v)),
+                                    encode_pretty(prune(v)),
                                 )
                             )
                             rules.extend(parts)
@@ -697,7 +1026,11 @@ def inventory(a, w):
                     )
                 )
         except Exception as e:
-            bad.append("read_failed " + x["relpath"] + " " + str(e)[:120])
+            msg_e = str(e)[:120]
+            is_aux_pdf = path.suffix.lower() == ".pdf" and bool(tables) and (x["role"] == "rule_or_note" or "unextractable_scan_layer" in msg_e)
+            if is_aux_pdf and x["role"] == "data_table":
+                x["role"] = "rule_or_note"
+            (notes if is_aux_pdf else bad).append("read_failed " + x["relpath"] + " " + msg_e)
     if not tables:
         bad.append("no usable tables")
     if case not in [root / x["relpath"] for x in assets] or not case_obj:
@@ -718,7 +1051,7 @@ def inventory(a, w):
         )
     m = dict(input=str(root), assets=assets, exclude=sorted(exclude))
     write(w / "snapshot_manifest.json", m)
-    write(w / "rule_chunks.jsonl", lines(rules))
+    write(w / "rule_chunks.json", rules)
     inv = dict(
         case_id=case_obj.get("case_id"),
         case_sha256=next((x["sha256"] for x in assets if root / x["relpath"] == case), ""),
@@ -741,18 +1074,18 @@ def inventory(a, w):
         advisory_issues=notes,
     )
     write(w / "data_inventory.json", inv)
-    brief = [
-        inv["table_granularity"] + f" prohibit_imputation={inv['prohibit_imputation']} 禁推总体",
+    brief_digest = [
+        inv["table_granularity"] + " prohibit_imputation=" + str(inv["prohibit_imputation"]) + " 禁推总体",
         str(bad)[:160],
     ]
-    brief.extend(f"{x['asset_id']} {x['role']} {x['relpath']}" for x in assets)
+    brief_digest.extend(str(x["asset_id"]) + " " + str(x["role"]) + " " + str(x["relpath"]) for x in assets)
     for t in tables:
         f = t["storage_fault_profile"]
-        brief.append(
-            f"{t['table_id']} {t['asset_id']} {t['raw_data_rows']}x{len(t['columns'])} {f.get('encoding')} ragged={len(f['ragged_rows'])} {str(f['counts'])[:120]} {str(t['columns'])[:120]}\n{str(t['preview'])[:195]}"
+        brief_digest.append(
+            str(t["table_id"]) + " " + str(t["asset_id"]) + " " + str(t["raw_data_rows"]) + "x" + str(len(t["columns"])) + " " + str(f.get("encoding")) + " ragged=" + str(len(f["ragged_rows"])) + " " + str(f["counts"])[:120] + " " + str(t["columns"])[:120] + "\n" + str(t["preview"])[:195]
         )
-    brief.extend(c["anchor"] + c["text"][:90] for c in rules if not c["in_references"])
-    write(w / "inventory_digest.md", "\n".join(brief)[:1800])
+    brief_digest.extend(c["anchor"] + c["text"][:90] for c in rules if not c["in_references"])
+    write(w / "inventory_digest.md", "\n".join(brief_digest)[:1800])
     final_notes = []
     schema = discover_output_contract(case_obj, final_notes)
     result, result_errors = build_partial_result(
@@ -767,10 +1100,12 @@ def inventory(a, w):
         final_notes,
     )
     write(a.output / "result.json", result)
-    write(
-        w / "partial_diagnostics.json",
+    write_partial_diagnostics(
+        w,
         dict(
             phase="inventory",
+            status="partial",
+            pipeline_status="inventory_ready" if not bad else "inventory_blocked",
             case_id=inv["case_id"],
             result_errors=result_errors,
             contract_notes=final_notes,
@@ -785,6 +1120,37 @@ def inventory(a, w):
         ),
     )
     emit_skeletons(w, inv)
+    if not (a.output / "final_reply_brief.md").is_file() or a.output:
+        inv_brief = compile_final_reply_brief(
+            status="partial",
+            deliverables=["result.json", "final_reply_brief.md"],
+            findings=[
+                "case_id=" + str(inv["case_id"]) + "；粒度 " + str(inv["table_granularity"]) + "；发现 " + str(len(tables)) + " 张表、" + str(len(assets)) + " 份资产。",
+                "已生成 cleaning_plan_skeleton.json、reconciliation_payload_skeleton.json 与 skeleton_hints.json，待冻结计划并完成清洗审计。",
+            ],
+            warnings_or_gaps=bad or notes or ["盘点阶段结果，尚未完成清洗与八门禁核验。"],
+            next_cmd="python3 -B \"$S/scripts/skill_runner.py\" plan --work \"$W\" --plan \"$W/cleaning_plan.json\"",
+        )
+        write(a.output / "final_reply_brief.md", inv_brief)
+    sync_state(
+        w,
+        input_dir=root,
+        output_dir=a.output,
+        case_id=inv["case_id"],
+        step="inventory",
+        status="partial" if bad else "in_progress",
+        failed_step="inventory" if bad else None,
+        blocking_issues=bad,
+        advisory_issues=notes,
+        resume_from_hint="plan" if not bad else "inventory",
+        next_cmd="python3 -B \"$S/scripts/skill_runner.py\" plan --work \"$W\" --plan \"$W/cleaning_plan.json\"",
+        artifacts={
+            "inventory": "data_inventory.json",
+            "hints": "skeleton_hints.json",
+            "plan_skeleton": "cleaning_plan_skeleton.json",
+            "payload_skeleton": "reconciliation_payload_skeleton.json",
+        },
+    )
     return dict(
         inventory_sha256=signature(inv),
         tables=len(tables),

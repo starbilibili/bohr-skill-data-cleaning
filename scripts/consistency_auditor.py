@@ -4,14 +4,20 @@ from contract_compiler import *
 def signed_brief(c, report):
     brief = c.get("brief") or ""
     if report.get("status") == "complete":
-        return ("status=complete\n" + brief)[:1200]
+        out_b = ("status=complete\n" + brief)[:1200]
+        if estimate_tokens(out_b) <= BRIEF_MAX_TOKENS:
+            return out_b
+        return truncate_text_bounded(out_b, max_chars=900)
     reasons = "; ".join(str(x) for x in arr(report.get("blocking_issues"))[:3])
-    head = "status=partial | blocking_issues: " + " ".join(reasons.split())[:600] + "\n"
+    head = "status=partial | blocking_issues: " + " ".join(reasons.split())[:260] + "\n"
     body = brief or (
         "审计未通过：实质摘要缺失，详见 gate_report.json 与 validation.json；"
-        "修复阻塞项后重跑 consistency_auditor.py。\n"
+        "修复阻塞项后重跑 skill_runner.py audit。\n"
     )
-    return (head + body)[:2450]
+    combined = (head + body)[:2450]
+    if estimate_tokens(combined) <= BRIEF_MAX_TOKENS:
+        return combined
+    return truncate_text_bounded(combined, max_chars=900)
 
 
 def audit(a, w):
@@ -38,7 +44,7 @@ def audit(a, w):
         c = dict(result=r, schema={}, advisory_issues=[])
 
     def stage(tool):
-        return next(r for r in reversed(readlines(w / "tool_trace.jsonl")) if r["tool"] == tool)
+        return next(r for r in reversed(TraceLogger(w).load_all()) if r["tool"] == tool)
 
     def g1():
         m = verify(w)
@@ -69,7 +75,7 @@ def audit(a, w):
             == load(w / "reconciled_metrics.json")["cleaning_plan_sha256"],
             "lock mismatch",
         )
-        for r in readlines(w / "_audit/row_changes.jsonl"):
+        for r in readlines(w / "_audit/row_changes.json"):
             if r["obs_flag"] in ("NOT_DETECTED", "BELOW_LOD", "MISSING_SENTINEL", "INVALID_RAW_VALUE"):
                 require(r["cleaned_value"] == "", "imputation")
 
@@ -80,7 +86,7 @@ def audit(a, w):
         expected = load(a.case)["case_id"]
         variant = select_object_variant(schema, c["result"])
         vprops = obj(variant.get("properties"))
-        vclosed = variant.get("additionalProperties") is False
+        vclosed = is_variant_closed(variant)
         if schema is True or not vclosed or "case_id" in vprops:
             require(c["result"].get("case_id") == expected != None, "case_id")
         else:
@@ -102,7 +108,8 @@ def audit(a, w):
         require(
             c["draft"] == (path.read_text(encoding="utf-8-sig") if path.exists() else ""), "draft drift"
         )
-        verify_numbers(c["draft"], m["summary"])
+        _, g4_quotes, g4_verified = verify_payload(w, p, m)
+        verify_numbers(c["draft"], m["summary"], quotes=g4_quotes, verified=g4_verified)
         expected = compose(w, load(a.case), m, p, c["draft"], c["append"], c["projection"])
         require(all(c[k] == v for k, v in expected.items()), "compiled drift")
         require((o / "quality_report.md").read_text() == expected["report"], "report drift")
@@ -129,13 +136,13 @@ def audit(a, w):
         require(all(len(ANCHOR.findall(l)) <= 12 for l in report.splitlines()), "anchor overflow")
 
     def g7():
-        logged = readlines(w / "tool_trace.jsonl")
+        logged = TraceLogger(w).load_all()
         exported = load(o / "tool_trace.json")
         require(exported and logged[: len(exported)] == exported, "trace prefix")
         require(
             all(
                 r["tool"]
-                in ("dataset_inspect", "tool_runner", "consistency_audit", "cleaning_rollback_verify")
+                in ("dataset_inspect", "tool_runner", "consistency_audit", "cleaning_rollback_verify", "skill_runner")
                 for r in logged[len(exported) :]
             ),
             "recompile required",
@@ -168,7 +175,7 @@ def audit(a, w):
         allowed = {c["brief"], signed_brief(c, dict(status="complete", blocking_issues=[]))}
         if (w / "gate_report.json").exists():
             allowed.add(signed_brief(c, load(w / "gate_report.json")))
-        require(b.strip() and len(b) <= 2500 and b in allowed, "brief invalid")
+        require(b.strip() and len(b) <= 2500 and estimate_tokens(b) <= BRIEF_MAX_TOKENS and b in allowed, "brief invalid")
         require(c["facts"]["uncertainty"], "boundary absent")
         bad = load(w / "data_inventory.json")["blocking_issues"]
         require(not bad, str(bad))
@@ -195,7 +202,13 @@ def audit(a, w):
         except (OSError, ValueError, TypeError, KeyError):
             pass
     if not result_errors:
-        write(o / "result.json", result)
+        if json_utf8_len(result, compact_mode=False) > RESULT_BUDGET_BYTES:
+            result, _, _ = compact_result_to_budget(result, c["schema"])
+        txt_r = encode_pretty(result)
+        if len(txt_r.encode("utf-8")) > RESULT_BUDGET_BYTES:
+            txt_r = encode_compact(result)
+        require(len(txt_r.encode("utf-8")) <= RESULT_BUDGET_BYTES, "result.json budget exceeded")
+        write(o / "result.json", txt_r.encode("utf-8"))
     write(
         w / "validation.json",
         dict(
@@ -213,6 +226,37 @@ def audit(a, w):
     )
     write(w / "gate_report.json", report)
     write(o / "final_reply_brief.md", signed_brief(c, report))
+    cid = obj(result).get("case_id") or obj(c.get("facts")).get("case_id") or (obj(load(a.case)).get("case_id") if a.case and a.case.is_file() else None)
+    write_partial_diagnostics(
+        w,
+        dict(
+            phase="audit",
+            case_id=cid,
+            status="partial" if issues else "complete",
+            pipeline_status="gate_failed" if issues else "complete",
+            gates_passed=sum(1 for v in gates.values() if v),
+            gates=gates,
+            blocking_issues=issues,
+            advisory_issues=c["advisory_issues"],
+            pending=["consistency_audit"] if issues else [],
+            result_errors=result_errors,
+            contract_notes=vnotes,
+        ),
+    )
+    sync_state(
+        w,
+        output_dir=o,
+        case_id=cid,
+        step="audit",
+        status="partial" if issues else "complete",
+        completed=list(CARD_A_STEPS) if not issues else None,
+        failed_step="audit" if issues else None,
+        blocking_issues=issues,
+        advisory_issues=c["advisory_issues"],
+        resume_from_hint="compile" if issues else "audit",
+        next_cmd=("python3 -B $S/scripts/skill_runner.py audit --work $W" if issues else ""),
+        artifacts={"gate_report": "gate_report.json", "result": "result.json", "brief": "final_reply_brief.md"},
+    )
     return report
 
 

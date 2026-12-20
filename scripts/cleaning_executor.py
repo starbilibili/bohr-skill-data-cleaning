@@ -80,7 +80,7 @@ def cell(p, r, raw, record):
     dst = r.get("target_unit") or src
     if kind in ("text", "id"):
         return v, "OK" if v else "MISSING_SENTINEL", "", "", v
-    flag = missing(v)
+    flag = "MISSING_SENTINEL" if (kind in ("number", "integer", "date") and v == "Na") else missing(v)
     for rule in p["missing_rules"]:
         if rule.get("column") in (None, k) and v.casefold() in [
             norm(x).casefold() for x in arr(rule.get("tokens"))
@@ -198,7 +198,7 @@ def cluster(records, policy):
         if any(missing(cs[k]["cleaned_value"]) not in ("", "MEASURED_ZERO") for k in keys):
             row["flags"].append("INCOMPLETE_KEY")
             continue
-        row["row_key"] = json.dumps(key, ensure_ascii=False)
+        row["row_key"] = encode_compact(key)
         scope = tuple(sorted(cs)) if policy.get("union_aligned_tables") else row["table_id"]
         if row["action"] != "quarantined":
             groups[(scope, tuple(key))].append(row)
@@ -367,7 +367,7 @@ def build(w):
                     change_id=len(aud) + 1,
                     **base,
                     column_name="_row_flag",
-                    raw_value=json.dumps(r["overflow"], ensure_ascii=False),
+                    raw_value=encode_compact(r["overflow"]),
                     cleaned_value=f,
                     raw_unit="",
                     cleaned_unit="",
@@ -393,7 +393,7 @@ def build(w):
     allkeys = unique(k for cols in headers.values() for k in cols)
     files = {"cleaned/" + tid + ".csv": csv_text(outputs[tid], hdr) for tid, hdr in headers.items()}
     files["cleaned/cleaned_data.csv"] = csv_text([r for tid in headers for r in outputs[tid]], allkeys)
-    files["_audit/row_changes.jsonl"] = lines(aud)
+    files["_audit/row_changes.json"] = aud
     files["_audit/duplicate_clusters.json"] = clusters
     files["_audit/quarantine.csv"] = csv_text(quarantine, allkeys)
     files["_audit/unresolved_exceptions.json"] = exceptions
@@ -411,7 +411,7 @@ def build(w):
 def manifest(w, files):
     return dict(
         snapshot_manifest_sha256=hashfile(w / "snapshot_manifest.json"),
-        files={k: digest((s if isinstance(s, str) else dump(s)).encode()) for k, s in files.items()},
+        files={k: digest((s if isinstance(s, str) else encode_pretty(s)).encode()) for k, s in files.items()},
     )
 
 
@@ -436,7 +436,7 @@ def execute(a, w):
                 require(dst.resolve().is_relative_to(root), "unsafe restore path")
                 write(dst, (w / x["snapshot"]).read_bytes())
                 require(hashfile(dst) == x["sha256"], "restore hash mismatch")
-        log = readlines(w / "_audit/row_changes.jsonl")
+        log = readlines(w / "_audit/row_changes.json")
         require(
             all({"raw_value", "raw_unit"} <= r.keys() and r["reversible"] for r in log),
             "irreversible change",
@@ -454,6 +454,16 @@ def execute(a, w):
         write(w / path, s)
     roll = manifest(w, files)
     write(w / "rollback_manifest.json", roll)
+    sync_state(
+        w,
+        step="execute",
+        status="in_progress",
+        failed_step=None,
+        blocking_issues=[],
+        resume_from_hint="reconcile",
+        next_cmd='python3 -B "$S/scripts/skill_runner.py" reconcile --work "$W" --payload "$W/reconciliation_payload.json"',
+        artifacts={"rollback_manifest": "rollback_manifest.json", "metrics": "_audit/execution_metrics.json"},
+    )
     return dict(exec_sha256=signature(roll), **files["_audit/execution_metrics.json"])
 
 

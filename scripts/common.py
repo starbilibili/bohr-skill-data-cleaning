@@ -10,6 +10,53 @@ getcontext().prec = 28
 csv.field_size_limit(32000000)
 VERSION = "1.0"
 ROOT = Path(__file__).resolve().parents[1]
+if str(Path(__file__).resolve().parent) not in sys.path:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from harness_core.bounded_io import (
+    BRIEF_MAX_CHARS,
+    BRIEF_MAX_TOKENS,
+    HARD_MAX_CHARS,
+    HARD_MAX_TOKENS,
+    canon_digest,
+    canon_dump,
+    compile_final_reply_brief,
+    estimate_tokens,
+    md_bullets,
+    md_table,
+    paginate_items,
+    read_json,
+    read_records,
+    truncate_text_bounded,
+    write_atomic,
+    write_json,
+    write_json_records,
+)
+from harness_core.common_schema import (
+    DEFAULT_FALLBACK_SCHEMA,
+    build_schema_placeholder as hc_build_schema_placeholder,
+    deref as hc_deref,
+    discover_output_contract as hc_discover_output_contract,
+    downgrade as hc_downgrade,
+    prune_closed as hc_prune_closed,
+    status_of as hc_status_of,
+    validate_against_contract as hc_validate_against_contract,
+    with_status as hc_with_status,
+)
+from harness_core.error_accumulator import AccumulatedValidationError, ErrorAccumulator
+from harness_core.skill_runner import STEPS as CARD_A_STEPS, StateManager
+
+_JSON_PRETTY = json.JSONEncoder(ensure_ascii=False, indent=2, allow_nan=False)
+_JSON_SORTED = json.JSONEncoder(ensure_ascii=False, sort_keys=True, default=str)
+_JSON_COMPACT = json.JSONEncoder(ensure_ascii=False, default=str)
+
+
+def encode_pretty(value):
+    return _JSON_PRETTY.encode(value) + "\n"
+
+
+def encode_compact(value):
+    return _JSON_COMPACT.encode(value)
 
 
 def digest(data):
@@ -24,10 +71,6 @@ def hashfile(path):
     return h.hexdigest()
 
 
-def dump(obj):
-    return json.dumps(obj, ensure_ascii=False, indent=2, allow_nan=False) + "\n"
-
-
 def load(path):
     return json.loads(Path(path).read_text("utf-8-sig"))
 
@@ -40,7 +83,7 @@ def write(path, obj):
             os.chmod(path.parent, 0o755)
         except OSError:
             pass
-    data = obj if isinstance(obj, bytes) else (obj if isinstance(obj, str) else dump(obj)).encode()
+    data = obj if isinstance(obj, bytes) else (obj if isinstance(obj, str) else encode_pretty(obj)).encode()
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as f:
         f.write(data)
     tmp_path = f.name
@@ -232,15 +275,43 @@ def unique(values):
 
 
 def signature(value):
-    return digest(json.dumps(value, sort_keys=True, ensure_ascii=False, default=str).encode())
+    return digest(_JSON_SORTED.encode(value).encode())
 
 
 def lines(rows):
-    return "".join(json.dumps(x, ensure_ascii=False, default=str) + "\n" for x in rows)
+    return encode_pretty(list(rows))
+
+
+def _resolve_records_path(path):
+    target = Path(path)
+    if target.is_file():
+        return target
+    if target.suffix == ".jsonl":
+        alt = target.with_suffix(".json")
+        if alt.is_file():
+            return alt
+    elif target.suffix == ".json":
+        alt = target.with_suffix(".jsonl")
+        if alt.is_file():
+            return alt
+    return target
 
 
 def readlines(path):
-    return [json.loads(x) for x in Path(path).read_text("utf8").splitlines() if x.strip()]
+    target = _resolve_records_path(path)
+    text = target.read_text("utf-8-sig").strip()
+    if not text:
+        return []
+    if text[0] in "[{":
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, list):
+                return parsed
+            if isinstance(parsed, dict) and isinstance(parsed.get("records"), list):
+                return parsed["records"]
+        except ValueError:
+            pass
+    return [json.loads(x) for x in text.splitlines() if x.strip()]
 
 
 def csv_text(rows, keys):
@@ -250,7 +321,7 @@ def csv_text(rows, keys):
     for row in rows:
         w.writerow(
             [
-                json.dumps(row[k], ensure_ascii=False)
+                _JSON_COMPACT.encode(row[k])
                 if isinstance(row.get(k), (list, dict))
                 else row.get(k)
                 for k in keys
@@ -334,11 +405,35 @@ def pdf_text(raw):
     return "\f".join(pages)
 
 
+def _looks_western_8bit(data):
+    i = 0
+    n = len(data)
+    gb_cjk_pairs = 0
+    isolated_high_ascii = 0
+    while i < n:
+        b = data[i]
+        if b < 0x80:
+            i += 1
+            continue
+        nxt = data[i + 1] if i + 1 < n else None
+        if nxt is not None and 0xA1 <= b <= 0xFE and 0xA1 <= nxt <= 0xFE:
+            gb_cjk_pairs += 1
+            i += 2
+            continue
+        if nxt is not None and 0x20 <= nxt < 0x80:
+            isolated_high_ascii += 1
+        elif nxt is None or nxt in (0x09, 0x0A, 0x0D):
+            isolated_high_ascii += 1
+        i += 1
+    return gb_cjk_pairs == 0 and isolated_high_ascii > 0
+
+
 def decode_text(data):
     candidates = ["utf-8-sig"]
     if data.startswith((b"\xff\xfe", b"\xfe\xff")):
         candidates.append("utf-16")
-    for enc in candidates + ["gb18030", "cp1252"]:
+    fallbacks = ["cp1252", "gb18030"] if _looks_western_8bit(data) else ["gb18030", "cp1252"]
+    for enc in candidates + fallbacks:
         try:
             text = data.decode(enc)
         except UnicodeError:
@@ -621,6 +716,27 @@ def discover_output_contract(case_obj, notes=None):
         "anyOf",
         "oneOf",
         "allOf",
+        "not",
+        "if",
+        "then",
+        "else",
+        "unevaluatedProperties",
+        "unevaluatedItems",
+        "patternProperties",
+        "dependentRequired",
+        "dependentSchemas",
+        "propertyNames",
+        "prefixItems",
+        "contains",
+        "minContains",
+        "maxContains",
+        "multipleOf",
+        "format",
+        "contentEncoding",
+        "contentMediaType",
+        "readOnly",
+        "writeOnly",
+        "deprecated",
         "pattern",
         "uniqueItems",
         "maxItems",
@@ -645,9 +761,16 @@ def discover_output_contract(case_obj, notes=None):
                 out[k] = {name: shape(val) for name, val in obj(v[k]).items()}
         if "items" in v:
             out["items"] = shape(v["items"])
-        for k in ("anyOf", "oneOf", "allOf"):
+        for k in ("anyOf", "oneOf", "allOf", "prefixItems"):
             if k in v:
                 out[k] = list(map(shape, arr(v[k])))
+        for k in ("additionalProperties", "unevaluatedProperties", "unevaluatedItems", "if", "then", "else", "not", "contains", "propertyNames"):
+            if k in v and not isinstance(v[k], bool):
+                out[k] = shape(v[k])
+        if "patternProperties" in v:
+            out["patternProperties"] = {pat: shape(val) for pat, val in obj(v["patternProperties"]).items()}
+        if "dependentSchemas" in v:
+            out["dependentSchemas"] = {dep: shape(val) for dep, val in obj(v["dependentSchemas"]).items()}
         if out.get("nullable") is True:
             declared = out.get("type")
             if isinstance(declared, str):
@@ -674,72 +797,18 @@ def resolve_spec(s, root):
     return s
 
 
-def validate_against_contract(value, contract, notes):
-    def check(v, s, path):
-        s = resolve_spec(s, contract)
-        if s is False:
-            return [path + " forbidden"]
-        s = obj(s)
-        if v is None and s.get("nullable"):
-            return []
-        errs = []
-        for kind in ("anyOf", "oneOf", "allOf"):
-            if kind in s:
-                variants = arr(s[kind])
-                count = sum(not check(v, r, path) for r in variants)
-                if not {"anyOf": count > 0, "oneOf": count == 1, "allOf": count == len(variants)}[kind]:
-                    errs.append(path + " " + kind)
-        types = s.get("type") or []
-        if isinstance(types, str):
-            types = [types]
-        known = [t for t in arr(types) if string(t) in TYPES]
-        if known != types:
-            notes.append(path + " unknown type")
-        if known and not any(
-            isinstance(v, TYPES[t]) and not (type(v) == bool and t in ("number", "integer"))
-            for t in known
-        ):
-            return [path + " expected " + str(types)]
-        if ("enum" in s and v not in arr(s["enum"])) or ("const" in s and s["const"] != v):
-            errs.append(path + " enum/const")
-        if isinstance(v, dict):
-            for k in arr(s.get("required")):
-                if k not in v:
-                    errs.append(path + "." + str(k) + " missing")
-            for k, x in v.items():
-                sub = obj(s.get("properties")).get(k)
-                if sub is None:
-                    sub = s.get("additionalProperties")
-                if sub is not None:
-                    errs += check(x, sub, path + "." + k)
-        if isinstance(v, list) and "items" in s:
-            for i, x in enumerate(v):
-                errs += check(x, s["items"], f"{path}[{i}]")
-        if isinstance(v, list) and s.get("uniqueItems") and len(set(map(signature, v))) != len(v):
-            errs.append(path + " duplicates")
-        if isinstance(v, str) and s.get("pattern") and not re.search(s["pattern"], v):
-            errs.append(path + " pattern")
-        if isinstance(v, (str, list)) or type(v) in (int, float):
-            suffix = "Length" if isinstance(v, str) else "Items" if isinstance(v, list) else "imum"
-            num = len(v) if suffix != "imum" else v
-            for k, sign in [("min", 1), ("max", -1)]:
-                bound = s.get(k + suffix)
-                if bound is not None and sign * num < sign * bound:
-                    errs.append(path + " " + k + suffix)
-                exc = s.get("exclusive" + k.capitalize() + "imum")
-                if suffix == "imum" and exc is not None:
-                    if isinstance(exc, bool):
-                        if exc and bound is not None and sign * num <= sign * bound:
-                            errs.append(path + " exclusive " + k)
-                    elif sign * num <= sign * exc:
-                        errs.append(path + " exclusive " + k)
-        return errs
+def validate_against_contract(value, contract, notes=None):
+    notes = [] if notes is None else notes
+    return hc_validate_against_contract(
+        value, contract, notes=notes, root_schema=contract, return_details=False
+    )
 
-    try:
-        return check(value, contract, "$")
-    except (ValueError, KeyError, IndexError, TypeError, re.error, RecursionError) as exc:
-        return ["contract: " + str(exc)]
 
+def validate_against_contract_details(value, contract, notes=None):
+    notes = [] if notes is None else notes
+    return hc_validate_against_contract(
+        value, contract, notes=notes, root_schema=contract, return_details=True
+    )
 
 def _resolve_safe(spec, root):
     try:
@@ -778,11 +847,11 @@ def _merge_specs(specs):
                 props.update(obj(v))
             elif k == "required":
                 required.extend(arr(v))
-            elif k == "additionalProperties":
-                if out.get("additionalProperties") is False or v is False:
-                    out["additionalProperties"] = False
-                elif "additionalProperties" not in out:
-                    out["additionalProperties"] = v
+            elif k in ("additionalProperties", "unevaluatedProperties"):
+                if out.get(k) is False or v is False:
+                    out[k] = False
+                elif k not in out:
+                    out[k] = v
             else:
                 out.setdefault(k, v)
     if props:
@@ -847,11 +916,11 @@ def select_object_variant(contract, data=None):
 
     def score(variant):
         props = obj(variant.get("properties"))
-        forbidden = (
-            sum(k not in props for k in data)
-            if variant.get("additionalProperties") is False
-            else 0
+        vclosed = (
+            variant.get("additionalProperties") is False
+            or variant.get("unevaluatedProperties") is False
         )
+        forbidden = sum(k not in props for k in data) if vclosed else 0
         status_fit = 0
         if "status" in data and "status" in props:
             choices = status_choices(variant)
@@ -867,6 +936,45 @@ def select_object_variant(contract, data=None):
     return max(variants, key=score)
 
 
+def is_variant_closed(variant):
+    v = obj(variant)
+    return v.get("additionalProperties") is False or v.get("unevaluatedProperties") is False
+
+
+def _has_uneval_or_combinator(spec, root=None, seen=None):
+    if isinstance(spec, bool) or not isinstance(spec, dict):
+        return False
+    seen = set() if seen is None else seen
+    oid = id(spec)
+    if oid in seen:
+        return False
+    seen.add(oid)
+    if any(
+        k in spec
+        for k in (
+            "unevaluatedProperties",
+            "unevaluatedItems",
+            "if",
+            "patternProperties",
+            "allOf",
+            "oneOf",
+            "anyOf",
+            "dependentRequired",
+            "dependentSchemas",
+        )
+    ):
+        return True
+    for k in ("properties", "$defs", "definitions", "patternProperties", "dependentSchemas"):
+        if isinstance(spec.get(k), dict):
+            for v in spec[k].values():
+                if _has_uneval_or_combinator(v, root, seen):
+                    return True
+    for k in ("items", "additionalProperties", "not", "contains", "propertyNames"):
+        if isinstance(spec.get(k), dict) and _has_uneval_or_combinator(spec[k], root, seen):
+            return True
+    return False
+
+
 def properties(contract):
     out = {}
     for variant in effective_object_schemas(contract):
@@ -877,7 +985,7 @@ def properties(contract):
 
 def closed(contract):
     variants = effective_object_schemas(contract)
-    return bool(variants) and all(v.get("additionalProperties") is False for v in variants)
+    return bool(variants) and all(is_variant_closed(v) for v in variants)
 
 
 def field(contract, k):
@@ -892,7 +1000,7 @@ def set_status_alias(out, contract, partial=False, notes=None, root=None):
     root = contract if root is None else root
     variants = effective_object_schemas(contract, root)
     has_status = any("status" in obj(v.get("properties")) for v in variants)
-    is_closed = bool(variants) and all(v.get("additionalProperties") is False for v in variants)
+    is_closed = bool(variants) and all(is_variant_closed(v) for v in variants)
     if is_closed and not has_status:
         out.pop("status", None)
         return
@@ -1087,7 +1195,7 @@ def downgrade_result(result, failures, schema, notes=None):
     vprops = {}
     for v in vvariants:
         vprops.update(obj(v.get("properties")))
-    vclosed = bool(vvariants) and all(v.get("additionalProperties") is False for v in vvariants)
+    vclosed = bool(vvariants) and all(is_variant_closed(v) for v in vvariants)
 
     def vspec(k):
         for v in vvariants:
@@ -1101,7 +1209,7 @@ def downgrade_result(result, failures, schema, notes=None):
         if not variants:
             return False
         return any(key in obj(v.get("properties")) for v in variants) or all(
-            v.get("additionalProperties") is not False for v in variants
+            not is_variant_closed(v) for v in variants
         )
 
     def blocker_value(sub, existing=None):
@@ -1211,55 +1319,78 @@ def project_to_contract(contract, base, extra, overrides, notes):
         out.update(project(obj(overrides)))
         set_status_alias(out, contract)
         return out
+    def _render_for_variant(variant):
+        vprops = obj(variant.get("properties"))
+        vclosed = is_variant_closed(variant)
+        out = copy.deepcopy(base) if not vclosed else {}
+        for k in vprops:
+            if k in data and data[k] is not None:
+                out[k] = prune_to_schema(data[k], vprops[k], contract)
+        for k, v in project(obj(overrides)).items():
+            if v is None:
+                continue
+            if vclosed and k not in vprops:
+                notes.append("closed projection dropped " + k)
+                continue
+            out[k] = prune_to_schema(v, vprops[k], contract) if k in vprops else v
+        for k in arr(variant.get("required")):
+            if k in out and out[k] is not None:
+                continue
+            spec = _resolve_safe(vprops.get(k), contract)
+            types = schema_types(spec, contract)
+            if k in data and data[k] is None and ("null" in types or obj(spec).get("nullable") is True):
+                out[k] = None
+            elif k not in out:
+                out[k] = build_schema_placeholder(spec, contract)
+        if "summary" in out and out["summary"] is not None:
+            spec = obj(_resolve_safe(vprops["summary"], contract)) if "summary" in vprops else {}
+            types = schema_types(spec, contract)
+            value = out["summary"]
+            current = (
+                "object"
+                if isinstance(value, dict)
+                else "array"
+                if isinstance(value, list)
+                else "string"
+                if isinstance(value, str)
+                else "boolean"
+                if isinstance(value, bool)
+                else "number"
+            )
+            if types and "string" in types and not isinstance(value, str):
+                out["summary"] = _JSON_COMPACT.encode(value)
+            elif types and current not in types:
+                if "array" in types:
+                    item = obj(spec.get("items")).get("type")
+                    out["summary"] = [
+                        _JSON_COMPACT.encode(value) if item == "string" else value
+                    ]
+                elif "object" in types:
+                    out["summary"] = {"text": value}
+        set_status_alias(out, variant or contract, False, notes, root=contract)
+        if _has_uneval_or_combinator(contract, contract):
+            out = hc_prune_closed(out, contract, contract)
+            if not is_variant_closed(variant or contract) or "status" in obj(obj(variant).get("properties")):
+                set_status_alias(out, variant or contract, False, notes, root=contract)
+            else:
+                out.pop("status", None)
+        return out
+
     variant = select_object_variant(contract, data)
-    vprops = obj(variant.get("properties"))
-    vclosed = variant.get("additionalProperties") is False
-    out = copy.deepcopy(base) if not vclosed else {}
-    for k in vprops:
-        if k in data and data[k] is not None:
-            out[k] = prune_to_schema(data[k], vprops[k], contract)
-    for k, v in project(obj(overrides)).items():
-        if v is None:
-            continue
-        if vclosed and k not in vprops:
-            notes.append("closed projection dropped " + k)
-            continue
-        out[k] = prune_to_schema(v, vprops[k], contract) if k in vprops else v
-    for k in arr(variant.get("required")):
-        if k in out and out[k] is not None:
-            continue
-        spec = _resolve_safe(vprops.get(k), contract)
-        types = schema_types(spec, contract)
-        if k in data and data[k] is None and ("null" in types or obj(spec).get("nullable") is True):
-            out[k] = None
-        elif k not in out:
-            out[k] = build_schema_placeholder(spec, contract)
-    if "summary" in out and out["summary"] is not None:
-        spec = obj(_resolve_safe(vprops["summary"], contract)) if "summary" in vprops else {}
-        types = schema_types(spec, contract)
-        value = out["summary"]
-        current = (
-            "object"
-            if isinstance(value, dict)
-            else "array"
-            if isinstance(value, list)
-            else "string"
-            if isinstance(value, str)
-            else "boolean"
-            if isinstance(value, bool)
-            else "number"
-        )
-        if types and "string" in types and not isinstance(value, str):
-            out["summary"] = json.dumps(value, ensure_ascii=False)
-        elif types and current not in types:
-            if "array" in types:
-                item = obj(spec.get("items")).get("type")
-                out["summary"] = [
-                    json.dumps(value, ensure_ascii=False) if item == "string" else value
-                ]
-            elif "object" in types:
-                out["summary"] = {"text": value}
-    set_status_alias(out, variant or contract, False, notes, root=contract)
+    out = _render_for_variant(variant)
+    if _has_uneval_or_combinator(contract, contract):
+        errs = validate_against_contract(out, contract, [])
+        if errs:
+            variants = effective_object_schemas(contract)
+            for cand_v in variants:
+                if cand_v is variant:
+                    continue
+                cand_out = _render_for_variant(cand_v)
+                cand_errs = validate_against_contract(cand_out, contract, [])
+                if len(cand_errs) < len(errs):
+                    out, errs = cand_out, cand_errs
+                    if not errs:
+                        break
     return out
 
 
@@ -1273,7 +1404,7 @@ def build_partial_result(contract, base, notes=None):
         placeholder = build_schema_placeholder(variant, contract)
         if isinstance(placeholder, dict):
             vprops = obj(variant.get("properties")) if isinstance(variant, dict) else {}
-            vclosed = isinstance(variant, dict) and variant.get("additionalProperties") is False
+            vclosed = isinstance(variant, dict) and is_variant_closed(variant)
 
             def implicated(key):
                 prefix = "$." + str(key)
@@ -1351,12 +1482,20 @@ def missing(v):
     if token == "Na":
         return ""
     s = token.casefold()
-    if s == "nan":
+    if s in ("nan", "none"):
         return "MISSING_SENTINEL"
+    if s in ("lod", "loq", "<dl"):
+        return "BELOW_LOD"
     for k, words in RULES["missing"].items():
         if s in [norm(w).casefold() for w in words]:
             return FLAGS[k]
-    if re.fullmatch(r"<\s*(?:lo[dq]|" + NUMBER + r")(?:\s*[a-zμ%/]+)?", s):
+    s_base = re.sub(r"\s+[a-zμ°%][\w°%·/^*.-]*$", "", s)
+    if s_base != s:
+        for k in ("not_detected", "below_lod_or_loq"):
+            if s_base in [norm(w).casefold() for w in RULES["missing"].get(k, [])] or s_base in ("lod", "loq", "<dl"):
+                return FLAGS[k]
+    s_lod = re.sub(r"^<\s*(\d+),(\d+)", r"<\1.\2", s)
+    if re.fullmatch(r"<\s*(?:lo[dq]|" + NUMBER + r")(?:\s*[a-zμ°%][\w°%·/^*.-]*)?", s_lod):
         return "BELOW_LOD"
     number = parse_num(s)
     if number == 0:
@@ -1417,21 +1556,105 @@ def verify(w, original=True):
     return m
 
 
-def evidence(w, r, source=None):
+def load_rule_chunks(w):
+    w = Path(w)
+    p = w / "rule_chunks.json"
+    if not p.is_file() and (w / "rule_chunks.jsonl").is_file():
+        p = w / "rule_chunks.jsonl"
+    return readlines(p) if p.is_file() else []
+
+
+def find_evidence_chunk(w, r, source=None):
     anchor = string(r.get("anchor"))
     q = string(r.get("quote"))
-    for c in readlines(w / "rule_chunks.jsonl"):
+    for c in load_rule_chunks(w):
         if c["anchor"] == anchor and not c["in_references"] and (not source or c["role"] == source):
             require(quote_in_text(q, c["text"]), "quote mismatch " + anchor)
-            return
+            return c
     raise ValueError("unverified anchor " + anchor)
+
+
+def evidence(w, r, source=None):
+    find_evidence_chunk(w, r, source=source)
+
+
+def write_partial_diagnostics(w, payload):
+    write(Path(w) / "partial_diagnostics.json", payload)
+
+
+def sync_state(
+    w,
+    *,
+    input_dir=None,
+    output_dir=None,
+    case_id=None,
+    step=None,
+    status=None,
+    completed=None,
+    failed_step=None,
+    blocking_issues=None,
+    advisory_issues=None,
+    resume_from_hint=None,
+    next_cmd=None,
+    artifacts=None,
+):
+    w = Path(w)
+    mgr = StateManager(w)
+    if mgr.exists():
+        st = mgr.load()
+        if case_id is not None:
+            st["case_id"] = case_id
+        if input_dir is not None and not st.get("paths", {}).get("input"):
+            st.setdefault("paths", {})["input"] = str(Path(input_dir).resolve())
+        if output_dir is not None and not st.get("paths", {}).get("output"):
+            st.setdefault("paths", {})["output"] = str(Path(output_dir).resolve())
+    else:
+        st = mgr.init_or_load(
+            skill_dir=ROOT,
+            input_dir=Path(input_dir) if input_dir else None,
+            output_dir=Path(output_dir) if output_dir else None,
+            case_id=case_id,
+        )
+    if step is not None:
+        st["current_step"] = step
+    if status is not None:
+        st["status"] = status
+    if completed is not None:
+        st["completed_steps"] = list(completed)
+    elif step and status != "partial" and failed_step is None and step in CARD_A_STEPS:
+        done = list(st.get("completed_steps") or [])
+        if step not in done:
+            done.append(step)
+        st["completed_steps"] = done
+    st["failed_step"] = failed_step
+    if blocking_issues is not None:
+        st["blocking_issues"] = list(blocking_issues)[:20]
+    if advisory_issues is not None:
+        st["advisory_issues"] = list(advisory_issues)[:20]
+    if resume_from_hint is not None:
+        st["resume_from_hint"] = resume_from_hint
+    if next_cmd is not None:
+        st["next_cmd"] = next_cmd
+    if artifacts:
+        st.setdefault("step_artifacts", {})[step or st.get("current_step") or "run"] = artifacts
+    return mgr.save(st)
 
 
 class TraceLogger:
     def __init__(self, w):
-        self.path = w / "tool_trace.jsonl"
+        w = Path(w)
+        self.path = w / "tool_trace.json"
+        self.legacy_path = w / "tool_trace.jsonl"
+
+    def load_all(self):
+        if self.path.is_file():
+            return readlines(self.path)
+        if self.legacy_path.is_file():
+            return readlines(self.legacy_path)
+        return []
 
     def record(self, tool, record):
+        rows = self.load_all()
         r = dict(
             tool=tool,
             replay_cmd=shlex.join(["python3", "-B", *sys.argv]),
@@ -1439,12 +1662,8 @@ class TraceLogger:
             timestamp=dt.datetime.now(dt.timezone.utc).isoformat(),
             **record,
         )
-        with self.path.open("a", encoding="utf8") as f:
-            f.write(lines([r]))
-        try:
-            os.chmod(self.path, 0o644)
-        except OSError:
-            pass
+        rows.append(r)
+        write(self.path, rows)
 
 
 def cli(tool, fn):
@@ -1463,11 +1682,15 @@ def cli(tool, fn):
         "bootstrap",
         "emit-skeleton",
         "summary",
+        "contract",
+        "state",
+        "skeleton-hints",
+        "scaffold-draft",
     ):
         parser.add_argument("--" + k, action="store_true")
-    for k in ("table", "rows", "cols", "search", "projection"):
+    for k in ("table", "rows", "cols", "search", "projection", "cursor"):
         parser.add_argument("--" + k)
-    for k, n in [("limit", 20), ("offset", 0), ("max-chars", 6000), ("timeout", 30), ("retries", 0)]:
+    for k, n in [("limit", 20), ("offset", 0), ("max-chars", 3200), ("timeout", 30), ("retries", 0)]:
         parser.add_argument("--" + k, type=int, default=n)
     parser.add_argument("--exclude", nargs="*", default=[])
     if tool == "tool_runner":
@@ -1494,10 +1717,10 @@ def cli(tool, fn):
     try:
         result = fn(a, w)
         logger.record(tool, result)
-        if tool in ("contract_compile", "consistency_audit"):
-            write(a.output / "tool_trace.json", readlines(logger.path))
+        if tool in ("contract_compile", "consistency_audit") and a.output:
+            write(a.output / "tool_trace.json", logger.load_all())
         if tool != "dataset_inspect":
-            print(json.dumps(result, ensure_ascii=False)[:500])
+            print(truncate_text_bounded(encode_compact(result), HARD_MAX_CHARS))
         return 2 if result.get("blocking_issues") else 0
     except Exception as e:
         if os.getenv("CLEAN_DEBUG"):
@@ -1505,5 +1728,5 @@ def cli(tool, fn):
         record = dict(blocking_issues=[type(e).__name__ + ": " + str(e)[:300]])
         write(w / (tool + "_errors.json"), record)
         logger.record(tool, record)
-        print(dump(record)[:500])
+        print(truncate_text_bounded(encode_pretty(record), HARD_MAX_CHARS))
         return 2

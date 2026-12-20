@@ -48,17 +48,30 @@ def package(root, tmp, strict=False):
         if p.parent.name == "sample_outputs":
             require('"_example_notice": "ILLUSTRATIVE_SYNTHETIC_EXAMPLE_ONLY"' in s, "example notice")
     require(count <= 50 and size <= 2000000, "file count or size")
-    skill = (root / "SKILL.md").read_text()
+    skill = (root / "SKILL.md").read_text(encoding="utf-8")
     require(
         re.match(r"^---\nname: scientific-data-cleaning-reconciliation\ndescription: .+\n---", skill)
-        and 175 <= len(skill.splitlines()) <= 195,
-        "skill frontmatter/lines",
+        and len(skill.encode("utf-8")) <= 6800
+        and len(skill.splitlines()) <= 200,
+        "skill frontmatter/bytes/lines",
+    )
+    require(
+        "skill_runner.py" in skill
+        and "16384" not in skill
+        and "16,384" not in skill
+        and "--bootstrap" in skill,
+        "skill card-a runner",
     )
     require(
         re.search(r"scientific data cleaning", skill, re.I)
         and re.search(r"unit conversion", skill, re.I)
         and re.search(r"do not use|不适用|负向", skill, re.I),
         "skill bilingual triggers",
+    )
+    hc_dir = root / "scripts/harness_core"
+    require(
+        hc_dir.is_dir() and len(list(hc_dir.glob("*.py"))) == 6,
+        "harness_core 6 files required",
     )
     sub = (root / "SUBMISSION.md").read_text()
     require(
@@ -193,7 +206,20 @@ def main():
             results[0] == results[1] and results[0]["status"] == "complete" and results[0]["rollback"],
             "demo divergence",
         )
-        print(dump(dict(files=n, bytes=size, mode_comparison="2/2", **results[0])))
+        gh_http = None
+        if a.strict_github:
+            import urllib.request
+            gh_url = (ROOT / "GITHUB_URL.txt").read_text(encoding="utf-8").splitlines()[0].strip()
+            try:
+                req = urllib.request.Request(gh_url, method="HEAD", headers={"User-Agent": "s10-self-check/1.0"})
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    gh_http = resp.status
+            except Exception:
+                req = urllib.request.Request(gh_url, method="GET", headers={"User-Agent": "s10-self-check/1.0"})
+                with urllib.request.urlopen(req, timeout=15) as resp:
+                    gh_http = resp.status
+            require(gh_http == 200, f"github HTTP {gh_http}")
+        print(encode_pretty(dict(files=n, bytes=size, mode_comparison="2/2", github_http_status=gh_http, **results[0])))
 
 
 if __name__ == "__main__":

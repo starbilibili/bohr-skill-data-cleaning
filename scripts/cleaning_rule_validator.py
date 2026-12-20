@@ -3,7 +3,7 @@ from fractions import Fraction
 
 
 def unit(s):
-    s = norm(s).replace("μ", "u").replace("µ", "u").lower()
+    s = norm(s).replace("μ", "u").replace("µ", "u").replace("℃", "degc").replace("°c", "degc").replace("℉", "degf").replace("°f", "degf").lower()
     s = re.sub(r"\s+|[·*]", "", s)
     s = re.sub(r"(ml|l)\^?-1$", r"/\1", s)
     return RULES["aliases"].get(s) or s
@@ -281,11 +281,32 @@ def collect_plan_issues(w, p, inv):
         "five missing states required",
     )
     for r in arr(p.get("unit_rules")):
+        def _parse_ratio_or_decimal(val):
+            d = parse_num(val)
+            if d is not None:
+                return Fraction(d)
+            s = norm(val)
+            m = re.fullmatch(r"([+-]?\d+)/([+-]?\d+)", s)
+            if m and int(m[2]) != 0:
+                return Fraction(int(m[1]), int(m[2]))
+            return None
+
         def unit_check(r=r):
             a, b = r["source_unit"], r["target_unit"]
+            au, bu = unit(a), unit(b)
             f, g = factors(a, b)
+            f_frac, g_frac = Fraction(f), Fraction(g)
+            for fam_units in RULES["units"].values():
+                if au in fam_units and bu in fam_units:
+                    f_frac = Fraction(fam_units[au]) / Fraction(fam_units[bu])
+                    shift = RULES["offset_before_scale"]
+                    g_frac = Fraction(shift.get(au) or 0) * f_frac - Fraction(shift.get(bu) or 0)
+                    break
+            rf = _parse_ratio_or_decimal(r.get("factor"))
+            rg = _parse_ratio_or_decimal(r["offset"] if "offset" in r else 0)
+            tol = Fraction(1, 10**18)
             require(
-                parse_num(r.get("factor")) == f and parse_num(r["offset"] if "offset" in r else 0) == g,
+                rf is not None and rg is not None and abs(rf - f_frac) <= tol and abs(rg - g_frac) <= tol,
                 "wrong unit factor/offset",
             )
             require(
@@ -380,7 +401,7 @@ def check_plan(w, p, inv):
 def lock(w, p, source):
     inv = load(w / "data_inventory.json")
     require(
-        signature(readlines(w / "rule_chunks.jsonl")) == inv["rule_chunks_sha256"]
+        signature(load_rule_chunks(w)) == inv["rule_chunks_sha256"]
         and signature(load(w / "snapshot_manifest.json")) == inv["manifest_sha256"],
         "inventory drift",
     )
@@ -400,18 +421,93 @@ def locked(w):
     return p, l
 
 
+def _build_error_details(issues):
+    acc = ErrorAccumulator("cleaning_rule_validate")
+    for msg in issues:
+        hint = "Inspect $W/skeleton_hints.json and fix the flagged rule in $W/cleaning_plan.json."
+        path = "$"
+        code = "PLAN_VALIDATION_ERROR"
+        if "granularity" in msg:
+            path = "$.table_granularity"
+            code = "WRONG_GRANULARITY"
+            hint = "Set table_granularity to match data_inventory.json table_granularity."
+        elif "anti_imputation" in msg or "semantic_missing" in msg:
+            path = "$.prohibit_imputation"
+            code = "ANTI_IMPUTATION_VIOLATION"
+            hint = "Set prohibit_imputation=true and leave missing/ND/LOD values blank."
+        elif "unmapped column" in msg:
+            path = "$.column_mappings"
+            code = "UNMAPPED_COLUMN"
+            hint = "Map every column of every table in column_mappings."
+        elif "five missing states" in msg:
+            path = "$.missing_rules"
+            code = "MISSING_FIVE_STATES"
+            hint = "Include all 5 states: true_zero, not_detected, below_lod_or_loq, entry_missing, invalid_or_unparseable."
+        elif "anchor" in msg or "quote" in msg or "rule_source" in msg:
+            code = "EVIDENCE_GROUNDING_ERROR"
+            hint = "Use a valid non-reference anchor and verbatim quote from $W/skeleton_hints.json."
+        elif "unit" in msg or "conversion" in msg:
+            path = "$.unit_rules"
+            code = "UNIT_RULE_ERROR"
+            hint = "Add matching unit_rules with exact factor/offset from skeleton_hints.json unit_conversion_table."
+        elif "keep strategy" in msg:
+            path = "$.dedup_policy.keep_strategy"
+            code = "DEDUP_KEEP_STRATEGY_ERROR"
+            hint = "Set dedup_policy.keep_strategy to first, last, or most_complete."
+        elif "conflict handling" in msg:
+            path = "$.dedup_policy.conflict_action"
+            code = "DEDUP_CONFLICT_ACTION_ERROR"
+            hint = "Set dedup_policy.conflict_action to retain_and_flag."
+        elif "key" in msg:
+            path = "$.dedup_policy.composite_key_fields"
+            code = "DEDUP_KEY_ERROR"
+            hint = "Set composite_key_fields (>=2 fields) or [] when key is unknown."
+        acc.add(code, msg, path=path, fix_hint=hint)
+    return acc.to_dict()["error_details"]
+
+
 def validate(a, w):
     source = (a.plan or w / "cleaning_plan.json").resolve()
     p = load(source)
-    issues, notes = collect_plan_issues(w, p, load(w / "data_inventory.json"))
-    record = dict(plan_path=str(source), blocking_issues=issues, advisory_issues=notes)
+    inv = load(w / "data_inventory.json")
+    issues, notes = collect_plan_issues(w, p, inv)
+    details = _build_error_details(issues) if issues else []
+    record = dict(
+        plan_path=str(source),
+        blocking_issues=issues,
+        error_details=details,
+        advisory_issues=notes,
+    )
     write(w / "validation.json", record)
     if issues:
         write(w / "cleaning_rule_validate_errors.json", record)
+        sync_state(
+            w,
+            case_id=inv.get("case_id"),
+            step="plan",
+            status="partial",
+            failed_step="plan",
+            blocking_issues=issues,
+            advisory_issues=notes,
+            resume_from_hint="plan",
+            next_cmd='python3 -B "$S/scripts/skill_runner.py" plan --work "$W" --plan "$W/cleaning_plan.json"',
+        )
         return record
     l = lock(w, p, source)
     write(w / "frozen_cleaning_plan.json", p)
     write(w / "cleaning_plan_lock.json", l)
+    sync_state(
+        w,
+        case_id=inv.get("case_id"),
+        step="plan",
+        status="in_progress",
+        failed_step=None,
+        blocking_issues=[],
+        advisory_issues=notes,
+        resume_from_hint="execute",
+        next_cmd='python3 -B "$S/scripts/skill_runner.py" execute --work "$W"',
+        artifacts={"frozen_plan": "frozen_cleaning_plan.json", "lock": "cleaning_plan_lock.json"},
+    )
     return l
 
 

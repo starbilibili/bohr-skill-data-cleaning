@@ -97,7 +97,7 @@ def main():
         base.mkdir(parents=True, exist_ok=True)
         w, o = demo(base, args.stdlib_only)
         print(
-            dump(
+            encode_pretty(
                 dict(
                     **report(w, o),
                     kept_dir=str(base),
@@ -118,7 +118,7 @@ def main():
     else:
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
             w, o = demo(Path(tmp), args.stdlib_only)
-            print(dump(report(w, o)))
+            print(encode_pretty(report(w, o)))
 
 
 if __name__ == "__main__":
