@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 sys.dont_write_bytecode = True
 from pathlib import Path
@@ -84,11 +85,12 @@ def _resolve_paths(args, need_io=False):
     if saved_out and not Path(saved_out).parent.exists():
         saved_out = None
     in_raw = getattr(args, "input", None) or saved_in or man_in or _probe_dir([os.environ.get("INPUT_DIR"), Path.cwd() / "input", "/input"])
-    out_raw = getattr(args, "output", None) or saved_out or os.environ.get("OUTPUT_DIR") or (str((w.parent / "output").resolve()) if (w.parent / "output").is_dir() else None)
+    default_sib = (w.parent / (w.name + "_output")).resolve() if (w.parent / "output").resolve() == w else (w.parent / "output").resolve()
+    out_raw = getattr(args, "output", None) or saved_out or os.environ.get("OUTPUT_DIR") or str(default_sib)
     if need_io and (not in_raw or not out_raw):
         raise ValueError("--input and --output are required before state.json is initialized")
     i = Path(in_raw).resolve() if in_raw else None
-    o = Path(out_raw).resolve() if out_raw else (w / "output").resolve()
+    o = Path(out_raw).resolve() if out_raw else default_sib
     if i is not None:
         separate(w, i, o)
     o.mkdir(parents=True, exist_ok=True)
@@ -608,15 +610,15 @@ def build_parser():
 
     sp_boot = sub.add_parser("bootstrap")
     sp_boot.add_argument("--work", required=True)
-    sp_boot.add_argument("--input", required=True)
-    sp_boot.add_argument("--output", required=True)
+    sp_boot.add_argument("--input")
+    sp_boot.add_argument("--output")
     sp_boot.add_argument("--case")
     sp_boot.add_argument("--task")
 
     sp_inv = sub.add_parser("inventory")
     sp_inv.add_argument("--work", required=True)
-    sp_inv.add_argument("--input", required=True)
-    sp_inv.add_argument("--output", required=True)
+    sp_inv.add_argument("--input")
+    sp_inv.add_argument("--output")
     sp_inv.add_argument("--case")
     sp_inv.add_argument("--task")
     sp_inv.add_argument("--bootstrap", action="store_true")
