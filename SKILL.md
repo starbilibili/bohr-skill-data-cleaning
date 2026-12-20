@@ -17,7 +17,7 @@ description: "科研数据清洗与质量对账（scientific data cleaning, unit
 export PYTHONDONTWRITEBYTECODE=1
 for d in "${S:-}" "${SKILL_DIR:-}" "$(pwd)" "$(pwd)/skill" /skills/weekly-skill; do [ -n "$d" ] && [ -f "$d/SKILL.md" ] && [ -d "$d/scripts" ] && S="$d" && break; done
 [ -n "${S:-}" ] || { echo "SKILL_DIR not found" >&2; exit 2; }
-[ -z "${I:-}" ] && [ ! -d /input ] && [ -d "$(pwd)/input" ] && I="$(pwd)/input" W="${W:-$(pwd)/work}" O="${O:-$(pwd)/output}"
+[ -z "${I:-}" ] && [ -z "${INPUT_DIR:-}" ] && [ -d "$(pwd)/input" ] && I="$(pwd)/input" W="${W:-$(pwd)/work}" O="${O:-$(pwd)/output}"
 I="${I:-${INPUT_DIR:-/input}}" W="${W:-${WORK_DIR:-/app/work}}" O="${O:-${OUTPUT_DIR:-/app/output}}"; mkdir -p "$W" "$O" 2>/dev/null || { W=$(mktemp -d /tmp/s10w_XXXXXX); O=$(mktemp -d /tmp/s10o_XXXXXX); }; export S I W O
 python3 -B "$S/scripts/skill_runner.py" inventory --bootstrap --work "$W" --input "$I" --output "$O" --case "$I/case.json" --task "$I/task.md"
 python3 -B "$S/scripts/skill_runner.py" inspect --work "$W" --task --case --max-chars 3200
@@ -38,7 +38,7 @@ python3 -B "$S/scripts/skill_runner.py" inspect --work "$W" --table T01 --rows 0
 ```sh
 export PYTHONDONTWRITEBYTECODE=1
 for d in "${S:-}" "${SKILL_DIR:-}" "$(pwd)" "$(pwd)/skill" /skills/weekly-skill; do [ -n "$d" ] && [ -f "$d/SKILL.md" ] && [ -d "$d/scripts" ] && S="$d" && break; done
-[ -z "${I:-}" ] && [ ! -d /input ] && [ -d "$(pwd)/input" ] && I="$(pwd)/input" W="${W:-$(pwd)/work}" O="${O:-$(pwd)/output}"
+[ -z "${I:-}" ] && [ -z "${INPUT_DIR:-}" ] && [ -d "$(pwd)/input" ] && I="$(pwd)/input" W="${W:-$(pwd)/work}" O="${O:-$(pwd)/output}"
 I="${I:-${INPUT_DIR:-/input}}" W="${W:-${WORK_DIR:-/app/work}}" O="${O:-${OUTPUT_DIR:-/app/output}}"; export S I W O
 python3 -B "$S/scripts/skill_runner.py" run-auto --work "$W" --resume-from plan
 python3 -B "$S/scripts/skill_runner.py" status --work "$W"
