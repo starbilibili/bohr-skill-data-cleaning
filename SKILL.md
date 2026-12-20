@@ -11,7 +11,7 @@ description: "科研数据清洗与质量对账（scientific data cleaning, unit
 
 ## 回合 1 · 路径探测、盘点与骨架检视（两回合 `run-auto` 主路径）
 
-首行探测 `$S/$I/$W/$O`（含 `/skills/weekly-skill`、`$(pwd)/input` 及不可写 `/app` 回退 `/tmp`），建档盘点并检视任务、契约与 hints：
+**同一次 bash 内**探测 `$S/$I/$W/$O`（跨调用不保留变量）并连跑盘点与三项检视：
 
 ```sh
 export PYTHONDONTWRITEBYTECODE=1
