@@ -505,7 +505,7 @@ def _build_skeleton_hints(w, inv, chunks_, columns, keys):
         "temperature_linear_rules": {
             "degC->K": {"factor": "1", "offset": "273.15"},
             "K->K": {"factor": "1", "offset": "0"},
-            "degF->K": {"factor": "5/9", "offset": "255.3722222222222222222222222"},
+            "degF->K": {"factor": "5/9", "offset": "45967/180"},
         },
         "comma_policy_hints": comma_hints,
         "non_reference_anchors": anchors[:16],
@@ -684,13 +684,27 @@ def emit_skeletons(w, inv):
 
     def _find_unit_cite(unit_raw, col_raw, can_col):
         u_norm = _norm_unit_tok(unit_raw)
-        tokens = [t for t in (unit_raw, u_norm, col_raw, can_col) if t]
+        unit_toks = [t for t in (unit_raw, u_norm) if t]
+        col_toks = [t for t in (col_raw, can_col) if t]
+        def _norm_u(s):
+            return norm(s).replace("μ", "u").replace("µ", "u").replace("℃", "degc").replace("°c", "degc").lower()
         for pool in (wo_chunks, dict_chunks_all):
             for ch in pool:
-                txt_low = norm(ch["text"]).replace("μ", "u").replace("µ", "u").replace("℃", "degc").replace("°c", "degc").lower()
-                if any(tok.lower() in txt_low for tok in tokens[:2]):
+                if any(tok.lower() in _norm_u(ch["text"]) for tok in unit_toks):
                     lines_c = [ln.strip() for ln in ch["text"].splitlines() if ln.strip()]
-                    q = next((ln[:120] for ln in lines_c if any(tok.lower() in norm(ln).replace("μ", "u").replace("µ", "u").replace("℃", "degc").replace("°c", "degc").lower() for tok in tokens)), chunk_quote(ch))
+                    matched_ln = next((ln for ln in lines_c if any(tok.lower() in _norm_u(ln) for tok in unit_toks)), None)
+                    if matched_ln is None:
+                        matched_ln = next((ln for ln in lines_c if any(tok.lower() in _norm_u(ln) for tok in col_toks)), None)
+                    q = chunk_quote(ch)
+                    if matched_ln:
+                        if len(matched_ln) <= 120:
+                            q = matched_ln
+                        else:
+                            idx = min((_norm_u(matched_ln).find(tok.lower()) for tok in unit_toks if tok.lower() in _norm_u(matched_ln)), default=0)
+                            start = max(0, idx - 30) if idx >= 90 else 0
+                            while start > 0 and start < len(matched_ln) and matched_ln[start - 1].isalnum():
+                                start -= 1
+                            q = matched_ln[start : start + 120]
                     src_lbl = "workorder" if ch["role"] == "workorder" else "dictionary"
                     return dict(rule_source=src_lbl, anchor=ch["anchor"], quote=q)
         return None

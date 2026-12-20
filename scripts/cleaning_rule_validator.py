@@ -9,15 +9,63 @@ def unit(s):
     return RULES["aliases"].get(s) or s
 
 
-def factors(src, dst):
+def factors_exact(src, dst):
     a, b = unit(src), unit(dst)
     for family, units in RULES["units"].items():
         if a in units and b in units:
             f = Fraction(units[a]) / Fraction(units[b])
             shift = RULES["offset_before_scale"]
             g = Fraction(shift.get(a) or 0) * f - Fraction(shift.get(b) or 0)
-            return D(f.numerator) / D(f.denominator), D(g.numerator) / D(g.denominator)
+            return f, g
     raise ValueError(f"incompatible or unknown unit {src} -> {dst}")
+
+
+def factors(src, dst):
+    f, g = factors_exact(src, dst)
+    return D(f.numerator) / D(f.denominator), D(g.numerator) / D(g.denominator)
+
+
+def _is_terminating_dec(fr):
+    den = fr.denominator
+    while den % 2 == 0:
+        den //= 2
+    while den % 5 == 0:
+        den //= 5
+    return den == 1
+
+
+def exact_linear_decimal(x, f, g, min_prec=28):
+    from decimal import localcontext
+    if isinstance(f, Fraction) or isinstance(g, Fraction):
+        ff, gf = Fraction(f), Fraction(g)
+        if _is_terminating_dec(ff) and _is_terminating_dec(gf):
+            with localcontext() as ctx:
+                ctx.prec = max(min_prec, 80)
+                fd = D(ff.numerator) / D(ff.denominator)
+                gd = D(gf.numerator) / D(gf.denominator)
+                ctx.prec = max(min_prec, len(x.as_tuple().digits) + len(fd.as_tuple().digits) + abs(x.adjusted()) + 40)
+                return x * fd + gd if gd else x * fd
+        res = Fraction(x) * ff + gf
+        den = res.denominator
+        p2 = p5 = 0
+        while den % 2 == 0:
+            den //= 2
+            p2 += 1
+        while den % 5 == 0:
+            den //= 5
+            p5 += 1
+        with localcontext() as ctx:
+            if den == 1:
+                k = max(p2, p5)
+                scaled = int(res * (10 ** k))
+                ctx.prec = max(min_prec, len(str(abs(scaled))) + 16)
+                return D(scaled).scaleb(-k)
+            ctx.prec = max(min_prec, 40, len(str(abs(res.numerator))) + 40)
+            return D(res.numerator) / D(res.denominator)
+    fd, gd = D(f), D(g)
+    with localcontext() as ctx:
+        ctx.prec = max(min_prec, len(x.as_tuple().digits) + len(fd.as_tuple().digits) + abs(x.adjusted()) + 40)
+        return x * fd + gd if gd else x * fd
 
 
 def mappings(plan, t):

@@ -47,7 +47,12 @@ def inspect(a, w):
             lines_out.append("UNITS_TEMP: " + encode_compact(utab.get("temperature", {})) + " offset_before_scale=" + encode_compact(hints.get("offset_before_scale", {})))
             for anc in hints.get("non_reference_anchors", [])[:16]:
                 lines_out.append("ANCHOR " + anc["anchor"] + " (" + anc["role"] + "): " + anc["suggested_quote"][:95])
-            lines_out.append("HINTS_COMPLETE: use above anchors/units/keys/types directly (sample rows only via: inspect --work $W --table T01 --rows 0:20)")
+            skp = w / "cleaning_plan_skeleton.json"
+            if skp.is_file():
+                sk = load(skp)
+                urs = ";".join(f"{u['column']}:{u['source_unit']}->{u['target_unit']}" for u in sk.get("unit_rules", []))[:160]
+                lines_out.append(f"PREFILLED_PLAN: mappings={len(sk.get('column_mappings', []))} unit_rules={len(sk.get('unit_rules', []))} ({urs}) qc_rules={len(sk.get('qc_rules', []))} keys={sk.get('dedup_policy', {}).get('composite_key_fields', [])}")
+            lines_out.append("HINTS_COMPLETE: plan skeleton prefilled; NEVER open $I/* raw files directly (sample rows only via: inspect --work $W --table T01 --rows 0:20); proceed directly to Turn 2 run-auto unless task overrides rules")
         else:
             lines_out.append("skeleton_hints.json not found; run data_inventory --emit-skeleton")
         if not a.offset and not getattr(a, "cursor", None) and not a.search and len("\n".join(lines_out)) < cap:

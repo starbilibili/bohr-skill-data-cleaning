@@ -54,10 +54,9 @@ def numeric(v, r):
 
 
 def transform(x, f, g, r):
-    f, g = D(f), D(g)
+    y = exact_linear_decimal(x, f, g, min_prec=28)
     with localcontext() as ctx:
-        ctx.prec = max(28, len(x.as_tuple().digits) + len(f.as_tuple().digits) + abs(x.adjusted()) + 40)
-        y = x * f + g if g else x * f
+        ctx.prec = max(28, len(y.as_tuple().digits) + abs(y.adjusted()) + 20)
         exact = format(y, "f")
         if r.get("precision_policy") == "fixed_decimals":
             y = y.quantize(D(1).scaleb(-r["decimals"]))
@@ -113,7 +112,7 @@ def cell(p, r, raw, record):
         for u in p["unit_rules"]
     ):
         return "", "UNKNOWN_UNIT", src, dst, ""
-    f, g = factors(src, dst) if changed else (D(1), D(0))
+    f, g = factors_exact(src, dst) if changed else (Fraction(1), Fraction(0))
     y, exact = transform(x, f, g, r)
     return (
         y,

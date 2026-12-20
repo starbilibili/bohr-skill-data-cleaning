@@ -140,10 +140,10 @@ def recount(w, o=None):
                 if flag in ("OK", "MEASURED_ZERO", "UNIT_CONVERTED") or flag.startswith("OUTLIER"):
                     x, inline = numeric(norm(c["raw_value"]), r)
                     src, dst = c["raw_unit"], c["cleaned_unit"]
-                    f, g = factors(src, dst) if unit(src) != unit(dst) else (D(1), D(0))
+                    f, g = factors_exact(src, dst) if unit(src) != unit(dst) else (Fraction(1), Fraction(0))
                     with localcontext() as ctx:
-                        ctx.prec = max(80, len(x.as_tuple().digits) + abs(x.adjusted()) + 60)
-                        exact = x * f + g
+                        exact = exact_linear_decimal(x, f, g, min_prec=28)
+                        ctx.prec = max(80, len(exact.as_tuple().digits) + abs(exact.adjusted()) + 20)
                         require(exact == D(c["exact"]), "exact unit equation")
                         if r.get("precision_policy") == "fixed_decimals":
                             exact = exact.quantize(D(1).scaleb(-r["decimals"]))
